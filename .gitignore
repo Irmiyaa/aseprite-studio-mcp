@@ -1,0 +1,32 @@
+# Dependencies & build output
+node_modules/
+dist/
+tmp/
+*.log
+*.aseprite-extension
+
+# Generated synced copy (re-created from lua/ops.lua by scripts/install-extension.mjs)
+extension/aseprite-studio-bridge/ops.lua
+
+# Local AI agent memory, rules, skills & scratch notes
+.agents/
+.agent/
+_agents/
+_agent/
+.claude/
+.cursor/
+GEMINI.md
+AGENTS.md
+CLAUDE.md
+PROGRESS.md
+
+# Secrets & local environment overrides
+.env
+.env.*
+!.env.example
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

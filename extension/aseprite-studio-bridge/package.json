@@ -1,0 +1,20 @@
+{
+  "name": "aseprite-studio-bridge",
+  "displayName": "Aseprite Studio MCP — Live Bridge",
+  "description": "Real-time WebSocket bridge connecting Aseprite to aseprite-studio-mcp with native transaction undo.",
+  "version": "0.2.0",
+  "author": {
+    "name": "aseprite-studio-mcp"
+  },
+  "publisher": "aseprite-studio-mcp",
+  "categories": [
+    "Scripts"
+  ],
+  "contributes": {
+    "scripts": [
+      {
+        "path": "./extension.lua"
+      }
+    ]
+  }
+}

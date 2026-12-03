@@ -1,0 +1,46 @@
+{
+  "name": "aseprite-studio-mcp",
+  "version": "0.2.0",
+  "description": "Dual-mode (Staged CLI + Live Bridge) Model Context Protocol server for Aseprite with journaling, undo/redo, conflict detection, and backups.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "aseprite-studio-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc && node dist/index.js",
+    "pack:extension": "node scripts/install-extension.mjs --pack",
+    "install:extension": "node scripts/install-extension.mjs",
+    "test:e2e": "tsc && node scripts/test-e2e.mjs",
+    "test:live": "tsc && node scripts/test-live.mjs"
+  },
+  "keywords": [
+    "aseprite",
+    "mcp",
+    "pixel-art",
+    "gamedev",
+    "sprites"
+  ],
+  "author": "Fadhil Muzaffar",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Irmiyaa/aseprite-studio-mcp.git"
+  },
+  "homepage": "https://github.com/Irmiyaa/aseprite-studio-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/Irmiyaa/aseprite-studio-mcp/issues"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  }
+}

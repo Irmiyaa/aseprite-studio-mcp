@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "aseprite-studio": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/aseprite-studio-mcp/dist/index.js"
+      ],
+      "env": {
+        "ASEPRITE_PATH": "/path/to/aseprite",
+        "ASEPRITE_MCP_MODE": "auto",
+        "ASEPRITE_MCP_WS_PORT": "49210"
+      }
+    }
+  }
+}
