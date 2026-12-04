@@ -108,6 +108,7 @@ export class LiveBackend implements AsepriteBackend {
       const rpc = await this.bridge.call<LiveExecRpcResult>("create", {
         file: isSentinel ? undefined : target,
         create: createArgs,
+        overwrite: Boolean(opts.overwrite),
         save: shouldSave,
         savePath: shouldSave && absPath ? toLuaPath(absPath) : undefined,
         preview: previewPng ? previewOpArgs(previewPng, opts.preview) : undefined,
@@ -149,9 +150,30 @@ export class LiveBackend implements AsepriteBackend {
     const { target, absPath, isSentinel } = resolveLiveTarget(filePath);
     const shouldSave = opts.autoCommit ?? config.autoCommit;
 
+    let effectiveSave = shouldSave && !isSentinel;
+    let effectiveSavePath = shouldSave && absPath ? toLuaPath(absPath) : undefined;
+
     if (shouldSave && absPath) {
       await fs.mkdir(path.dirname(absPath), { recursive: true });
       await this.staging.createBackup(absPath, "pre-live-autocommit");
+    } else if (shouldSave && isSentinel) {
+      const { sprites } = await this.listSprites();
+      let match: OpenSpriteInfo | undefined;
+      if (target === "@active") {
+        match = sprites.find((s) => s.isActive);
+      } else if (target.startsWith("@index:")) {
+        match = sprites.find((s) => s.index === Number(target.slice("@index:".length)));
+      } else if (target.startsWith("@name:")) {
+        const q = target.slice("@name:".length).toLowerCase();
+        match = sprites.find((s) => s.name.toLowerCase() === q || s.name.replace(/\.[^.]+$/, "").toLowerCase() === q);
+      }
+      if (match?.hasAssociatedFile && match.filename) {
+        if (await fileExists(match.filename)) {
+          await this.staging.createBackup(match.filename, "pre-live-autocommit");
+        }
+        effectiveSave = true;
+        effectiveSavePath = toLuaPath(match.filename);
+      }
     }
 
     const previewPng = opts.preview ? await createTempFile("png") : null;
@@ -161,8 +183,8 @@ export class LiveBackend implements AsepriteBackend {
         file: target,
         ops,
         label: opts.label,
-        save: shouldSave && !isSentinel,
-        savePath: shouldSave && absPath ? toLuaPath(absPath) : undefined,
+        save: effectiveSave,
+        savePath: effectiveSavePath,
         preview: previewPng ? previewOpArgs(previewPng, opts.preview) : undefined,
       });
 

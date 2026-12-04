@@ -220,7 +220,36 @@ export class HybridBackend implements AsepriteBackend {
     return this.staged.discard(filePath);
   }
 
+  private async resolveBackupPath(filePath: string): Promise<string> {
+    if (!isLiveSentinel(filePath)) return filePath;
+    if (!this.bridge.isConnected()) {
+      throw new Error(`Target '${filePath}' requires an active Aseprite Live Bridge connection to resolve its file path.`);
+    }
+    const { sprites } = await this.live.listSprites();
+    let match: OpenSpriteInfo | undefined;
+    if (filePath === "@active") {
+      match = sprites.find((s) => s.isActive);
+    } else if (filePath.startsWith("@index:")) {
+      const idx = Number(filePath.slice("@index:".length));
+      match = sprites.find((s) => s.index === idx);
+    } else if (filePath.startsWith("@name:")) {
+      const q = filePath.slice("@name:".length).toLowerCase();
+      match = sprites.find((s) => s.name.toLowerCase() === q || s.name.replace(/\.[^.]+$/, "").toLowerCase() === q);
+    }
+    if (!match) throw new Error(`No open sprite matched target '${filePath}'.`);
+    if (!match.hasAssociatedFile || !match.filename) {
+      throw new Error(`Sprite '${match.name || filePath}' has not been saved to disk yet and has no backup history.`);
+    }
+    return match.filename;
+  }
+
   async undoRedo(filePath: string, action: "undo" | "redo", steps = 1, preview?: boolean | PreviewOptions) {
+    if (!isLiveSentinel(filePath)) {
+      const absPath = resolveUserPath(filePath);
+      if (await this.staged.staging.hasSession(absPath)) {
+        return this.staged.undoRedo(filePath, action, steps, preview);
+      }
+    }
     const target = await this.pickTargetBackend(filePath);
     if (target === "live") {
       return this.live.undoRedo(filePath, action, steps, preview);
@@ -229,15 +258,17 @@ export class HybridBackend implements AsepriteBackend {
   }
 
   async listBackups(filePath: string): Promise<{ file: string; backups: BackupEntry[] }> {
-    return this.staged.listBackups(filePath);
+    const resolved = await this.resolveBackupPath(filePath);
+    return this.staged.listBackups(resolved);
   }
 
   async rollback(filePath: string, backupId?: string) {
-    const res = await this.staged.rollback(filePath, backupId);
+    const resolved = await this.resolveBackupPath(filePath);
+    const res = await this.staged.rollback(resolved, backupId);
     let reloadedLive = false;
     if (this.bridge.isConnected()) {
       try {
-        await this.live.reloadSprite(filePath);
+        await this.live.reloadSprite(resolved);
         reloadedLive = true;
       } catch {
         // File might not be open in Aseprite — totally fine

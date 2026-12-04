@@ -312,6 +312,16 @@ function rpcHandlers.create(params)
     error("create specification is required", 0)
   end
 
+  if params.file and params.file ~= "" then
+    local existing = findOpenSprite(params.file)
+    if existing then
+      if not params.overwrite then
+        error("A sprite tab is already open for '" .. tostring(params.file) .. "'. Pass overwrite=true to replace it.", 0)
+      end
+      existing:close()
+    end
+  end
+
   local sprite = M.createSprite(params.create)
   app.sprite = sprite
 

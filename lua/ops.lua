@@ -116,9 +116,10 @@ end
 
 function M.nearestIndex(sprite, c)
   local pal = M.palette(sprite)
+  local skipTrans = sprite.colorMode == ColorMode.INDEXED
   local best, bestD = 0, math.huge
   for i = 0, #pal - 1 do
-    if i ~= sprite.transparentColor then
+    if not skipTrans or i ~= sprite.transparentColor then
       local col = pal:getColor(i)
       local dr, dg, db = col.red - c.r, col.green - c.g, col.blue - c.b
       local d = dr * dr * 3 + dg * dg * 4 + db * db * 2
@@ -134,7 +135,11 @@ function M.pixelValue(sprite, spec)
   local c = M.parseColor(spec)
   local mode = sprite.colorMode
   if mode == ColorMode.INDEXED then
-    if c.index then return c.index end
+    if c.index then
+      local pal = M.palette(sprite)
+      if c.index < 0 or c.index >= #pal then fail("palette index %d out of range (0-%d)", c.index, #pal - 1) end
+      return c.index
+    end
     if c.transparent or c.a == 0 then return sprite.transparentColor end
     return M.nearestIndex(sprite, c)
   end
@@ -397,6 +402,7 @@ local function rgbaDist(sprite, a, b)
   if a == b then return 0 end
   local r1, g1, b1, a1 = M.pixelRGBA(sprite, a)
   local r2, g2, b2, a2 = M.pixelRGBA(sprite, b)
+  if a1 == 0 and a2 == 0 then return 0 end
   return math.max(math.abs(r1 - r2), math.abs(g1 - g2), math.abs(b1 - b2), math.abs(a1 - a2))
 end
 
@@ -475,8 +481,11 @@ function M.renderRGB(sprite, frame, onlyLayer)
   end
   local img = Image(sprite.width, sprite.height, ColorMode.RGB)
   img:clear(0)
-  img:drawSprite(sprite, frame, Point(0, 0))
+  local okDraw, errDraw = pcall(function()
+    img:drawSprite(sprite, frame, Point(0, 0))
+  end)
   for _, l in ipairs(restore) do l.isVisible = not l.isVisible end
+  if not okDraw then error(errDraw, 0) end
   return img
 end
 
@@ -495,16 +504,17 @@ function M.previewImage(sprite, frames, opts)
   opts = opts or {}
   local W, H = sprite.width, sprite.height
   local count = #frames
-  local scale = opts.scale
-  if not scale or scale <= 0 then
-    local target = opts.maxSize or 512
-    scale = math.max(1, math.floor(target / math.max(W * math.min(count, 8), H)))
-  end
-  scale = clamp(math.floor(scale), 1, 64)
-  local gap = count > 1 and math.max(2, scale) or 0
+  if count == 0 then fail("at least one frame is required for render_preview") end
   local cols = count
   if opts.columns and opts.columns > 0 then cols = math.min(count, opts.columns) end
   local rows = math.ceil(count / cols)
+  local scale = opts.scale
+  if not scale or scale <= 0 then
+    local target = opts.maxSize or 512
+    scale = math.max(1, math.floor(target / math.max(W * cols, H * rows)))
+  end
+  scale = clamp(math.floor(scale), 1, 64)
+  local gap = count > 1 and math.max(2, scale) or 0
   local outW = cols * W * scale + (cols - 1) * gap
   local outH = rows * H * scale + (rows - 1) * gap
   local out = Image(outW, outH, ColorMode.RGB)
@@ -678,6 +688,7 @@ def("get_pixels", false, function(sprite, args)
   local x0, y0 = int(args.x, "x", 0), int(args.y, "y", 0)
   local w = int(args.width, "width", sprite.width - x0)
   local h = int(args.height, "height", sprite.height - y0)
+  if w < 1 or h < 1 then fail("width and height must be positive (got %dx%d at %d,%d)", w, h, x0, y0) end
   if w * h > 128 * 128 then fail("region too large (%dx%d); max 16384 pixels per call", w, h) end
   local img, mode
   if args.layer then
@@ -755,40 +766,49 @@ end)
 def("resize_sprite", true, function(sprite, args)
   local w, h
   if args.scale then
-    w = math.floor(sprite.width * args.scale + 0.5)
-    h = math.floor(sprite.height * args.scale + 0.5)
+    w = math.max(1, math.floor(sprite.width * args.scale + 0.5))
+    h = math.max(1, math.floor(sprite.height * args.scale + 0.5))
   else
     w = int(args.width, "width", sprite.width)
     h = int(args.height, "height", sprite.height)
   end
+  if w < 1 or h < 1 or w > 4096 or h > 4096 then fail("resized dimensions must be between 1 and 4096 (got %dx%d)", w, h) end
   app.sprite = sprite
   app.command.SpriteSize { ui = false, width = w, height = h, lockRatio = false, method = args.method or "nearest" }
   return { width = sprite.width, height = sprite.height }
 end)
 
 def("crop_sprite", true, function(sprite, args)
-  sprite:crop(int(args.x, "x"), int(args.y, "y"), int(args.width, "width"), int(args.height, "height"))
+  local w, h = int(args.width, "width"), int(args.height, "height")
+  if w < 1 or h < 1 then fail("crop width and height must be positive (got %dx%d)", w, h) end
+  sprite:crop(int(args.x, "x"), int(args.y, "y"), w, h)
   return { width = sprite.width, height = sprite.height }
 end)
 
 def("expand_canvas", true, function(sprite, args)
   local l, t = int(args.left, "left", 0), int(args.top, "top", 0)
   local r, b = int(args.right, "right", 0), int(args.bottom, "bottom", 0)
-  sprite:crop(-l, -t, sprite.width + l + r, sprite.height + t + b)
+  local nw, nh = sprite.width + l + r, sprite.height + t + b
+  if nw < 1 or nh < 1 then fail("resulting canvas size must be positive (got %dx%d)", nw, nh) end
+  sprite:crop(-l, -t, nw, nh)
   return { width = sprite.width, height = sprite.height }
 end)
 
 local function transformCels(sprite, layers, frames, newW, newH, mapFn)
   -- mapFn(x, y, W, H) -> nx, ny
   local W, H = sprite.width, sprite.height
+  local dstSpec = ImageSpec(sprite.spec)
+  dstSpec.width = newW
+  dstSpec.height = newH
+  local clearVal = sprite.colorMode == ColorMode.INDEXED and sprite.transparentColor or 0
   local jobs = {}
   for _, layer in ipairs(layers) do
     for _, f in ipairs(frames) do
       local cel = layer:cel(f)
       if cel then
         local src = M.workImage(sprite, layer, f)
-        local dst = Image(newW, newH, sprite.colorMode)
-        dst:clear()
+        local dst = Image(dstSpec)
+        dst:clear(clearVal)
         for y = 0, H - 1 do
           for x = 0, W - 1 do
             local v = src:getPixel(x, y)
@@ -798,7 +818,7 @@ local function transformCels(sprite, layers, frames, newW, newH, mapFn)
             end
           end
         end
-        jobs[#jobs + 1] = { layer = layer, frame = f, img = dst }
+        jobs[#jobs + 1] = { layer = layer, frame = f, img = dst, opacity = cel.opacity }
       end
     end
   end
@@ -844,11 +864,22 @@ def("rotate_sprite", true, function(sprite, args)
     return y, W - 1 - x
   end)
   if angle ~= 180 then
-    -- clear all cels then change canvas size so images fit the new bounds
-    for _, j in ipairs(jobs) do local c = j.layer:cel(j.frame); if c then sprite:deleteCel(c) end end
+    -- clear non-background cels then change canvas size so images fit the new bounds
+    for _, j in ipairs(jobs) do
+      if not j.layer.isBackground then
+        local c = j.layer:cel(j.frame)
+        if c then sprite:deleteCel(c) end
+      end
+    end
     sprite:crop(0, 0, newW, newH)
   end
-  for _, j in ipairs(jobs) do M.commitImage(sprite, j.layer, j.frame, j.img) end
+  for _, j in ipairs(jobs) do
+    M.commitImage(sprite, j.layer, j.frame, j.img)
+    if j.opacity ~= nil then
+      local c = j.layer:cel(j.frame)
+      if c and not j.layer.isBackground then c.opacity = j.opacity end
+    end
+  end
   return { width = sprite.width, height = sprite.height, angle = angle }
 end)
 
@@ -893,6 +924,9 @@ end)
 
 def("delete_layer", true, function(sprite, args)
   local layer = M.findLayer(sprite, args.layer or fail("layer is required"))
+  if layer.parent == sprite and #sprite.layers <= 1 then
+    fail("cannot delete the only remaining top-level layer '%s'", layer.name)
+  end
   local name = layerPath(layer)
   sprite:deleteLayer(layer)
   return { deleted = name }
@@ -941,9 +975,23 @@ end)
 def("merge_layer_down", true, function(sprite, args)
   local layer = M.findLayer(sprite, args.layer or fail("layer is required"))
   local name = layerPath(layer)
+  if layer.isGroup then fail("cannot merge group layer '%s' down", name) end
+  local parent = layer.parent
+  local siblings = parent.layers
+  local idx = layer.stackIndex
+  if idx <= 1 then fail("cannot merge layer '%s' down: it is already the bottom layer", name) end
+  local below = siblings[idx - 1]
+  if below.isGroup then fail("cannot merge layer '%s' down into group layer '%s'", name, below.name) end
+  if below.isTilemap then fail("cannot merge layer '%s' down into tilemap layer '%s'", name, below.name) end
+  if not layer.isEditable then fail("cannot merge locked layer '%s' down", name) end
+  if not below.isEditable then fail("cannot merge layer '%s' down into locked layer '%s'", name, below.name) end
+  local beforeCount = #siblings
   app.sprite = sprite
   app.layer = layer
   app.command.MergeDownLayer()
+  if #parent.layers >= beforeCount then
+    fail("merge_layer_down did not merge '%s' (ensure both layers are visible and compatible)", name)
+  end
   return { merged = name }
 end)
 
@@ -979,7 +1027,10 @@ end)
 
 def("delete_frame", true, function(sprite, args)
   if #sprite.frames <= 1 then fail("cannot delete the only frame") end
-  local raw = M.frameList(sprite, args.frame or fail("frame is required"))
+  local spec = args.frame ~= nil and args.frame or args.frames
+  if spec == nil then fail("frame is required") end
+  local raw = M.frameList(sprite, spec)
+  if #raw == 0 then fail("at least one frame must be specified") end
   local seen, frames = {}, {}
   for _, f in ipairs(raw) do
     if not seen[f] then seen[f] = true; frames[#frames + 1] = f end
@@ -992,7 +1043,8 @@ end)
 
 def("set_frame_duration", true, function(sprite, args)
   local ms = int(args.duration, "duration")
-  local frames = M.frameList(sprite, args.frames, "all")
+  local spec = args.frames ~= nil and args.frames or args.frame
+  local frames = M.frameList(sprite, spec, "all")
   for _, f in ipairs(frames) do sprite.frames[f].duration = ms / 1000 end
   return { frames = frames, duration = ms }
 end)
@@ -1135,7 +1187,12 @@ end)
 def("draw_line", true, function(sprite, args)
   local v = M.pixelValue(sprite, args.color)
   local pts = args.points
-  if not pts then pts = { { args.x1, args.y1 }, { args.x2, args.y2 } } end
+  if not pts then
+    if args.x1 == nil or args.y1 == nil or args.x2 == nil or args.y2 == nil then
+      fail("draw_line requires 'points' (>= 2 points) or 'x1', 'y1', 'x2', 'y2'")
+    end
+    pts = { { args.x1, args.y1 }, { args.x2, args.y2 } }
+  end
   if #pts < 2 then fail("a line needs at least 2 points") end
   return M.editLayer(sprite, args, function(img)
     local n = 0
@@ -1186,19 +1243,21 @@ end)
 def("draw_pattern", true, function(sprite, args)
   local rows = args.rows or fail("rows is required")
   local legend = args.legend or fail("legend is required")
-  local skip = args.skipChar or "."
   local ox, oy = int(args.x, "x", 0), int(args.y, "y", 0)
   local values = {}
   for ch, color in pairs(legend) do
     if #ch ~= 1 then fail("legend keys must be single characters (got '%s')", ch) end
     values[ch] = M.pixelValue(sprite, color)
   end
+  local skip = args.skipChar
+  if skip == nil and values["."] == nil then skip = "." end
+  local skipSpace = (values[" "] == nil)
   return M.editLayer(sprite, args, function(img)
     local n = 0
     for ry, row in ipairs(rows) do
       for rx = 1, #row do
         local ch = row:sub(rx, rx)
-        if ch ~= skip and ch ~= " " then
+        if ch ~= skip and not (skipSpace and ch == " ") then
           local v = values[ch]
           if v == nil then fail("character '%s' in row %d is not in the legend", ch, ry) end
           n = n + put(img, ox + rx - 1, oy + ry - 1, v)
@@ -1214,12 +1273,17 @@ def("replace_color", true, function(sprite, args)
   local to = M.pixelValue(sprite, args.to)
   local tol = int(args.tolerance, "tolerance", 0)
   local layers
-  if args.layer == nil or args.layer == "*" then layers = imageLayers(sprite)
-  else layers = { M.findLayer(sprite, args.layer) } end
+  if args.layer == nil or args.layer == "*" then
+    layers = imageLayers(sprite)
+  else
+    local target = M.findLayer(sprite, args.layer)
+    checkDrawable(target)
+    layers = { target }
+  end
   local frames = M.frameList(sprite, args.frame, "all")
   local total = 0
   for _, layer in ipairs(layers) do
-    if layer.isEditable and not layer.isGroup then
+    if layer.isEditable and not layer.isGroup and not layer.isTilemap then
       for _, f in ipairs(frames) do
         if layer:cel(f) then
           local img = M.workImage(sprite, layer, f)
@@ -1297,14 +1361,23 @@ M.PRESETS = {
 }
 
 local function setPaletteColors(sprite, list, keepTransparentSlot)
+  if type(list) ~= "table" or #list == 0 then fail("colors must be a non-empty array") end
+  local parsed = {}
+  for i, c in ipairs(list) do parsed[i] = M.toColor(c) end
   local colors = {}
-  if keepTransparentSlot and sprite.colorMode == ColorMode.INDEXED then
+  local prependedTrans = false
+  if keepTransparentSlot and sprite.colorMode == ColorMode.INDEXED and parsed[1].alpha > 0 then
     colors[1] = Color { r = 0, g = 0, b = 0, a = 0 }
+    prependedTrans = true
   end
-  for _, c in ipairs(list) do colors[#colors + 1] = M.toColor(c) end
+  for _, c in ipairs(parsed) do colors[#colors + 1] = c end
+  if sprite.colorMode == ColorMode.INDEXED and #colors > 256 then
+    fail("indexed palette cannot exceed 256 entries (got %d; pass keepTransparentSlot=false to use all 256 slots)", #colors)
+  end
   local pal = Palette(#colors)
   for i, c in ipairs(colors) do pal:setColor(i - 1, c) end
   sprite:setPalette(pal)
+  if prependedTrans then sprite.transparentColor = 0 end
   return #colors
 end
 
@@ -1314,9 +1387,13 @@ def("set_palette", true, function(sprite, args)
 end)
 
 def("add_palette_colors", true, function(sprite, args)
+  local list = args.colors or fail("colors is required")
+  if type(list) ~= "table" or #list == 0 then fail("colors must be a non-empty array") end
   local pal = M.palette(sprite)
   local start = #pal
-  local list = args.colors or fail("colors is required")
+  if sprite.colorMode == ColorMode.INDEXED and start + #list > 256 then
+    fail("indexed palette cannot exceed 256 entries (%d existing + %d new = %d)", start, #list, start + #list)
+  end
   pal:resize(start + #list)
   for i, c in ipairs(list) do pal:setColor(start + i - 1, M.toColor(c)) end
   return { size = #pal, firstNewIndex = start }
@@ -1397,16 +1474,21 @@ end)
 
 def("export_gif", false, function(sprite, args)
   local out = args.output or fail("output is required")
+  if args.tag then findTag(sprite, args.tag) end
   local copy = scaledCopy(sprite, args.scale or 1)
-  if args.tag then
-    local tag = findTag(copy, args.tag)
-    local from, to = tag.fromFrame.frameNumber, tag.toFrame.frameNumber
-    for f = #copy.frames, 1, -1 do
-      if f < from or f > to then copy:deleteFrame(f) end
+  local okExp, errExp = pcall(function()
+    if args.tag then
+      local tag = findTag(copy, args.tag)
+      local from, to = tag.fromFrame.frameNumber, tag.toFrame.frameNumber
+      for f = #copy.frames, 1, -1 do
+        if f < from or f > to then copy:deleteFrame(f) end
+      end
     end
-  end
-  copy:saveCopyAs(out)
-  copy:close()
+    copy:saveCopyAs(out)
+  end)
+  pcall(function() copy:close() end)
+  app.sprite = sprite
+  if not okExp then error(errExp, 0) end
   return { output = out }
 end)
 
@@ -1419,25 +1501,29 @@ def("export_spritesheet", false, function(sprite, args)
   local out = args.output or fail("output is required")
   local sheetType = SHEET_TYPES[(args.type or "horizontal"):lower()]
   if not sheetType then fail("type must be horizontal, vertical, rows, columns or packed") end
+  if args.tag then findTag(sprite, args.tag) end
   local src = sprite
   local scale = args.scale or 1
   if scale ~= 1 then src = scaledCopy(sprite, scale) end
-  app.sprite = src
-  local params = {
-    ui = false, askOverwrite = false, type = sheetType,
-    textureFilename = out,
-    dataFilename = args.data or "",
-    dataFormat = (args.dataFormat == "array") and SpriteSheetDataFormat.JSON_ARRAY or SpriteSheetDataFormat.JSON_HASH,
-    borderPadding = args.borderPadding or 0, shapePadding = args.padding or 0, innerPadding = 0,
-    trim = args.trim or false, splitLayers = args.splitLayers or false,
-    listLayers = true, listTags = true, listSlices = true,
-  }
-  if args.columns then params.columns = args.columns end
-  if args.rows then params.rows = args.rows end
-  if args.tag then params.tag = args.tag end
-  app.command.ExportSpriteSheet(params)
-  if src ~= sprite then src:close() end
+  local okExp, errExp = pcall(function()
+    app.sprite = src
+    local params = {
+      ui = false, askOverwrite = false, type = sheetType,
+      textureFilename = out,
+      dataFilename = args.data or "",
+      dataFormat = (args.dataFormat == "array") and SpriteSheetDataFormat.JSON_ARRAY or SpriteSheetDataFormat.JSON_HASH,
+      borderPadding = args.borderPadding or 0, shapePadding = args.padding or 0, innerPadding = 0,
+      trim = args.trim or false, splitLayers = args.splitLayers or false,
+      listLayers = true, listTags = true, listSlices = true,
+    }
+    if args.columns then params.columns = args.columns end
+    if args.rows then params.rows = args.rows end
+    if args.tag then params.tag = args.tag end
+    app.command.ExportSpriteSheet(params)
+  end)
+  if src ~= sprite then pcall(function() src:close() end) end
   app.sprite = sprite
+  if not okExp then error(errExp, 0) end
   return { texture = out, data = args.data }
 end)
 

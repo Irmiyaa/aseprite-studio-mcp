@@ -200,21 +200,20 @@ export class LiveBridgeServer {
     const queryToken = this.extractQueryToken(req);
     let authed = this.token.length === 0 || queryToken === this.token;
 
-    // Supersede any existing active connection cleanly
-    if (this.activeSocket && this.activeSocket !== ws) {
-      const prev = this.activeSocket;
-      this.activeSocket = null;
-      this.clientInfo = null;
-      this.rejectAllPending(new Error("Aseprite Live Bridge reconnected from a newer session."));
-      try {
-        prev.close(4000, "Replaced by newer connection");
-      } catch {
-        // ignore
-      }
-    }
-
     const now = new Date().toISOString();
     const attachIfAuthed = (hello?: RpcResponseEnvelope) => {
+      // Only supersede an existing authenticated connection AFTER this client is authenticated
+      if (this.activeSocket && this.activeSocket !== ws) {
+        const prev = this.activeSocket;
+        this.activeSocket = null;
+        this.clientInfo = null;
+        this.rejectAllPending(new Error("Aseprite Live Bridge reconnected from a newer session."));
+        try {
+          prev.close(4000, "Replaced by newer connection");
+        } catch {
+          // ignore
+        }
+      }
       this.activeSocket = ws;
       this.clientInfo = {
         protocol: Number(hello?.protocol ?? 1),

@@ -10,7 +10,7 @@ import type { Op } from "./runner.js";
 
 const toLuaPath = (p: string) => p.replace(/\\/g, "/");
 
-const FrameSpec = z.union([z.number().int().min(1), z.string(), z.array(z.number().int().min(1))]);
+const FrameSpec = z.union([z.number().int().min(1), z.string(), z.array(z.number().int().min(1)).min(1)]);
 const ColorSpec = z.union([z.string(), z.number().int().min(0).max(255)]);
 const SourceEnum = z.enum(["auto", "staged", "disk", "live"]);
 
@@ -594,13 +594,14 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         file: z.string(),
         pixels: z
           .array(
-            z.union([
-              z.object({ x: z.number().int(), y: z.number().int(), color: ColorSpec.optional() }),
-              z.tuple([z.number().int(), z.number().int()]),
-              z.tuple([z.number().int(), z.number().int(), ColorSpec]),
-            ]),
+            z.object({
+              x: z.number().int(),
+              y: z.number().int(),
+              color: ColorSpec.optional(),
+            }),
           )
-          .min(1),
+          .min(1)
+          .describe("Array of pixel objects { x, y, color? }."),
         color: ColorSpec.optional().describe("Default color when a pixel omits its own color."),
         layer: z.string().optional(),
         frame: FrameSpec.optional(),
@@ -636,9 +637,10 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         x2: z.number().int().optional().describe("For 2-point line."),
         y2: z.number().int().optional().describe("For 2-point line."),
         points: z
-          .array(z.union([z.object({ x: z.number().int(), y: z.number().int() }), z.tuple([z.number().int(), z.number().int()])]))
+          .array(z.object({ x: z.number().int(), y: z.number().int() }))
+          .min(2)
           .optional()
-          .describe("For polyline/polygon (line shape)."),
+          .describe("For polyline/polygon (line shape): array of { x, y } vertices."),
         closed: z.boolean().optional().describe("Connect last point back to first point (for line shape)."),
         layer: z.string().optional(),
         frame: FrameSpec.optional(),
@@ -747,7 +749,7 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
       inputSchema: {
         file: z.string(),
         action: z.enum(["get", "set", "add", "load_preset"]),
-        colors: z.array(z.string()).optional().describe("Hex colors (for set/add)."),
+        colors: z.array(z.string()).min(1).optional().describe("Hex colors (for set/add)."),
         keepTransparentSlot: z.boolean().optional().describe("Preserve slot 0 transparent in indexed mode (for set, default true)."),
         name: z
           .enum(["pico-8", "gameboy", "sweetie-16", "db16", "db32", "endesga-32", "grayscale-8"])

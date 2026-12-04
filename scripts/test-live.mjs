@@ -486,9 +486,27 @@ async function runMcpLiveProtocolTest(sandboxDir, samplePngBytes) {
     const saved = parseResult(await client.callTool({ name: "commit_changes", arguments: { file: liveFile } }), "live commit");
     assert.equal(saved.json.source, "live");
     assert(saved.json.backup && saved.json.backup.id, "expected pre-save backup in Live mode");
-    console.log(`[B5] Live @active create/mutate/preview/undo + pre-save backup (${saved.json.backup.id}) = OK`);
 
-    // B7. Dirty Staged-to-Live conflict guard!
+    // manage_backups resolves @active sentinel to liveFile's real disk path
+    const activeBackups = parseResult(
+      await client.callTool({ name: "manage_backups", arguments: { file: "@active", action: "list" } }),
+      "live backups @active",
+    );
+    assert(activeBackups.json.backups.length >= 1, "expected backups resolved via @active");
+
+    // Unauthenticated client must NOT disconnect the active authenticated Aseprite socket
+    const intruderClose = await new Promise((resolve) => {
+      const bad2 = new WebSocket(`ws://127.0.0.1:${testPort}?token=intruder`);
+      bad2.on("open", () => bad2.send(JSON.stringify({ type: "hello", protocol: 1, token: "intruder" })));
+      bad2.on("close", (code) => resolve(code));
+      bad2.on("error", () => undefined);
+    });
+    assert.equal(intruderClose, 4001);
+    const stillAlive = parseResult(await client.callTool({ name: "aseprite_live", arguments: { action: "ping" } }), "ping after intruder");
+    assert.equal(stillAlive.json.pong, true, "active session must stay connected after rejected client");
+    console.log(`[B5] Live @active create/mutate/preview/undo + pre-save backup (${saved.json.backup.id}) + @active backups + auth isolation = OK`);
+
+    // B7. Dirty Staged-to-Live conflict guard (and undo_redo still works on dirty staged session!)
     await client.callTool({ name: "aseprite_live", arguments: { action: "set_mode", mode: "staged" } });
     const stagedFile = path.join(workDir, "staged-only.aseprite");
     parseResult(
@@ -497,6 +515,13 @@ async function runMcpLiveProtocolTest(sandboxDir, samplePngBytes) {
         arguments: { file: stagedFile, width: 8, height: 8 },
       }),
       "staged create",
+    );
+    parseResult(
+      await client.callTool({
+        name: "draw_pixels",
+        arguments: { file: stagedFile, pixels: [{ x: 0, y: 0, color: "#ff004d" }] },
+      }),
+      "staged draw",
     );
     await client.callTool({ name: "aseprite_live", arguments: { action: "set_mode", mode: "auto" } });
 
@@ -509,7 +534,14 @@ async function runMcpLiveProtocolTest(sandboxDir, samplePngBytes) {
     });
     assert.equal(conflictAttempt.isError, true, "expected dirty staged-to-live conflict guard error");
     assert(conflictAttempt.content[0].text.includes("uncommitted edits in Staged CLI mode"));
-    console.log("[B6] Dirty Staged-to-Live divergence guard = OK");
+
+    const stagedUndoWhileLive = parseResult(
+      await client.callTool({ name: "undo_redo", arguments: { file: stagedFile, action: "undo", steps: 1 } }),
+      "staged undo while live connected",
+    );
+    assert.equal(stagedUndoWhileLive.json.moved, 1);
+    assert.equal(stagedUndoWhileLive.json.cursor, 0);
+    console.log("[B6] Dirty Staged-to-Live divergence guard + staged undo_redo while live = OK");
 
     // B8. EADDRINUSE resilience on a second LiveBridgeServer instance
     const dupBridge = new LiveBridgeServer({ host: "127.0.0.1", port: testPort });

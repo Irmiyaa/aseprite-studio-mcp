@@ -266,7 +266,7 @@ async function main() {
       "lab fill",
     );
     parseResult(
-      await client.callTool({ name: "draw_shapes", arguments: { file: labFile, shape: "line", points: [[2, 2], [13, 9]], color: "#ffcd75" } }),
+      await client.callTool({ name: "draw_shapes", arguments: { file: labFile, shape: "line", points: [{ x: 2, y: 2 }, { x: 13, y: 9 }], color: "#ffcd75" } }),
       "lab line",
     );
     parseResult(
@@ -339,6 +339,74 @@ async function main() {
     });
     assert.equal(blocked.isError, true, "path outside ASEPRITE_MCP_ALLOWED_DIRS should be rejected");
     console.log(`[13] Allowed-dir path guard verified`);
+
+    // 14. Regression checks: universal JSON schema (no tuple array items / prefixItems) & edge-case guards
+    for (const tool of tools) {
+      const schemaStr = JSON.stringify(tool.inputSchema);
+      assert(!schemaStr.includes("prefixItems"), `${tool.name} schema must not emit prefixItems`);
+      assert(!schemaStr.includes('"items":['), `${tool.name} schema must not emit tuple array items`);
+      assert(!schemaStr.includes("additionalItems"), `${tool.name} schema must not emit additionalItems`);
+    }
+    const regFile = path.join(workDir, "regression.aseprite");
+    parseResult(
+      await client.callTool({ name: "create_sprite", arguments: { file: regFile, width: 8, height: 4, colorMode: "rgb", layerName: "Base" } }),
+      "reg create",
+    );
+    // Direct draw_pixels tool call + RGB palette remap keeps #000000 (index 0)
+    parseResult(
+      await client.callTool({ name: "draw_pixels", arguments: { file: regFile, pixels: [{ x: 0, y: 0, color: "#000000" }] } }),
+      "reg draw_pixels",
+    );
+    parseResult(
+      await client.callTool({ name: "manage_palette", arguments: { file: regFile, action: "load_preset", name: "pico-8", remap: true } }),
+      "reg remap",
+    );
+    const pxBlack = parseResult(
+      await client.callTool({ name: "get_pixels", arguments: { file: regFile, x: 0, y: 0, width: 1, height: 1 } }),
+      "reg pxBlack",
+    );
+    assert.equal(pxBlack.json.results[0].legend[pxBlack.json.results[0].rows[0]], "#000000", "RGB remap must not skip palette index 0");
+
+    // Rotate 90 preserves cel opacity
+    parseResult(await client.callTool({ name: "manage_cel", arguments: { file: regFile, action: "move", frame: 1, opacity: 128 } }), "reg opacity");
+    parseResult(await client.callTool({ name: "transform_sprite", arguments: { file: regFile, action: "rotate", angle: 90 } }), "reg rotate");
+    const infoRot = parseResult(await client.callTool({ name: "inspect_sprite", arguments: { file: regFile } }), "reg inspect");
+    assert.equal(infoRot.json.results[0].layersTopToBottom[0].cels[0].opacity, 128, "rotate_sprite must preserve cel opacity");
+
+    // set_frame_duration accepts 'frame' without overwriting all frames
+    parseResult(await client.callTool({ name: "manage_frames", arguments: { file: regFile, action: "add", count: 2, duration: 100 } }), "reg add frames");
+    parseResult(await client.callTool({ name: "manage_frames", arguments: { file: regFile, action: "set_duration", frame: 1, duration: 500 } }), "reg dur");
+    const infoDur = parseResult(await client.callTool({ name: "inspect_sprite", arguments: { file: regFile } }), "reg inspect dur");
+    assert.equal(infoDur.json.results[0].frames[0].duration, 500);
+    assert.equal(infoDur.json.results[0].frames[1].duration, 100);
+
+    // Explicit guards return errors instead of silent no-ops
+    assert.equal((await client.callTool({ name: "manage_layer", arguments: { file: regFile, action: "delete", layer: "Base" } })).isError, true, "must not delete last layer");
+    assert.equal((await client.callTool({ name: "manage_layer", arguments: { file: regFile, action: "merge_down", layer: "Base" } })).isError, true, "must not merge bottom layer");
+    assert.equal((await client.callTool({ name: "export_asset", arguments: { file: regFile, format: "spritesheet", output: path.join(workDir, "bad.png"), tag: "nope" } })).isError, true, "bad tag on spritesheet must error");
+    assert.equal((await client.callTool({ name: "transform_sprite", arguments: { file: regFile, action: "expand", left: -10 } })).isError, true, "negative shrink to <=0 must error");
+    assert.equal((await client.callTool({ name: "get_pixels", arguments: { file: regFile, x: 99 } })).isError, true, "oob get_pixels must error");
+
+    // draw_pattern explicit '.' in legend draws instead of skipping
+    const patRes = parseResult(
+      await client.callTool({ name: "draw_pattern", arguments: { file: regFile, rows: [".."], legend: { ".": "#ff004d" } } }),
+      "reg dot legend",
+    );
+    assert.equal(patRes.json.results[0].changed, 2, "explicit '.' in legend should draw pixels");
+
+    // replace_color on explicitly locked layer errors
+    parseResult(await client.callTool({ name: "manage_layer", arguments: { file: regFile, action: "set", layer: "Base", locked: true } }), "reg lock");
+    assert.equal((await client.callTool({ name: "replace_color", arguments: { file: regFile, layer: "Base", from: "#ff004d", to: "#00e436" } })).isError, true, "replace_color on locked layer must error");
+
+    // Indexed bounds check (out-of-range index & >256 palette)
+    const idxFile = path.join(workDir, "idx.aseprite");
+    parseResult(await client.callTool({ name: "create_sprite", arguments: { file: idxFile, width: 4, height: 4, colorMode: "indexed", palette: "gameboy" } }), "reg idx create");
+    assert.equal((await client.callTool({ name: "draw_pixels", arguments: { file: idxFile, pixels: [{ x: 0, y: 0, color: 200 }] } })).isError, true, "indexed out-of-range color index must error");
+    assert.equal((await client.callTool({ name: "manage_palette", arguments: { file: idxFile, action: "set", colors: Array.from({ length: 256 }, () => "#112233") } })).isError, true, "256 colors + keepTransparentSlot=true must error");
+
+    parseResult(await client.callTool({ name: "discard_changes", arguments: { file: regFile } }), "reg discard");
+    parseResult(await client.callTool({ name: "discard_changes", arguments: { file: idxFile } }), "idx discard");
+    console.log(`[14] Schema compatibility & edge-case regression suite passed`);
 
     console.log("\nALL E2E TESTS PASSED!");
   } finally {
