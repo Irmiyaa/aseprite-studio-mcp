@@ -5,8 +5,9 @@ tmp/
 *.log
 *.aseprite-extension
 
-# Generated synced copy (re-created from lua/ops.lua by scripts/install-extension.mjs)
+# Generated synced copies (re-created from lua/ by scripts/install-extension.mjs)
 extension/aseprite-studio-bridge/ops.lua
+extension/aseprite-studio-bridge/ops_pro.lua
 
 # Local AI agent memory, rules, skills & scratch notes
 .agents/

@@ -60,7 +60,7 @@ async function main() {
     // 1. Tool listing
     const { tools } = await client.listTools();
     console.log(`[1] Registered tools: ${tools.length}`);
-    assert.equal(tools.length, 25, `expected 25 tools, got ${tools.length}`);
+    assert.equal(tools.length, 33, `expected 33 tools, got ${tools.length}`);
 
     // 2. Status
     const status0 = parseResult(await client.callTool({ name: "aseprite_status", arguments: {} }), "status0");

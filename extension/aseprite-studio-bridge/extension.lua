@@ -2,7 +2,7 @@
 -- Reuses lua/ops.lua so Live GUI mode and Staged CLI mode share 100% identical operations,
 -- wrapped in app.transaction() for native single-step Ctrl+Z undo.
 
-local EXT_VERSION = "0.2.0"
+local EXT_VERSION = "0.3.0"
 local PROTOCOL_VERSION = 1
 
 local state = {
@@ -27,18 +27,27 @@ local function normPath(p)
   return s
 end
 
+local function attachProOps(M, dir)
+  local proPath = app.fs.joinPath(dir, "ops_pro.lua")
+  if app.fs.isFile(proPath) then
+    dofile(proPath)(M)
+  end
+  return M
+end
+
 local function ensureOps()
   if state.ops then return state.ops end
   local pluginPath = state.plugin and state.plugin.path or ""
   if pluginPath ~= "" then
     local bundled = app.fs.joinPath(pluginPath, "ops.lua")
     if app.fs.isFile(bundled) then
-      state.ops = dofile(bundled)
+      state.ops = attachProOps(dofile(bundled), pluginPath)
       return state.ops
     end
-    local devPath = app.fs.joinPath(pluginPath, "..", "..", "lua", "ops.lua")
+    local devDir = app.fs.joinPath(pluginPath, "..", "..", "lua")
+    local devPath = app.fs.joinPath(devDir, "ops.lua")
     if app.fs.isFile(devPath) then
-      state.ops = dofile(devPath)
+      state.ops = attachProOps(dofile(devPath), devDir)
       return state.ops
     end
   end

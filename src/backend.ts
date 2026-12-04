@@ -7,6 +7,13 @@ import { type BackupEntry, fileExists, type SessionStatusInfo, StagingManager } 
 
 export type ReadSource = "auto" | "staged" | "disk" | "live";
 
+export interface PreviewRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface PreviewOptions {
   frame?: number;
   frames?: string | number | number[];
@@ -17,6 +24,7 @@ export interface PreviewOptions {
   onion?: boolean;
   columns?: number;
   maxSize?: number;
+  region?: PreviewRegion;
   source?: ReadSource;
 }
 
@@ -99,6 +107,7 @@ export function previewOpArgs(outPath: string, opts?: boolean | PreviewOptions):
     onion: o.onion,
     columns: o.columns,
     maxSize: o.maxSize,
+    region: o.region,
   };
 }
 

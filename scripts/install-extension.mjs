@@ -20,6 +20,8 @@ const root = path.resolve(here, "..");
 const extSrcDir = path.join(root, "extension", "aseprite-studio-bridge");
 const opsSrc = path.join(root, "lua", "ops.lua");
 const opsDst = path.join(extSrcDir, "ops.lua");
+const opsProSrc = path.join(root, "lua", "ops_pro.lua");
+const opsProDst = path.join(extSrcDir, "ops_pro.lua");
 const packOut = path.join(root, "dist", "aseprite-studio-bridge.aseprite-extension");
 
 function asepriteExtensionsDir() {
@@ -115,11 +117,12 @@ function buildZip(files) {
 async function main() {
   const packOnly = process.argv.includes("--pack");
 
-  // 1. Sync shared ops.lua into extension folder
+  // 1. Sync shared ops.lua & ops_pro.lua into extension folder
   await fs.copyFile(opsSrc, opsDst);
+  await fs.copyFile(opsProSrc, opsProDst);
 
   // 2. Pack .aseprite-extension archive
-  const names = ["package.json", "extension.lua", "ops.lua"];
+  const names = ["package.json", "extension.lua", "ops.lua", "ops_pro.lua"];
   const files = [];
   for (const name of names) {
     const data = await fs.readFile(path.join(extSrcDir, name));

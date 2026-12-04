@@ -7,12 +7,20 @@ import { type ExecResult, type PreviewOptions, type ReadSource, type RenderedPre
 import { resolveUserPath } from "./config.js";
 import type { HybridBackend } from "./hybrid-backend.js";
 import type { Op } from "./runner.js";
+import { registerProTools } from "./tools-pro.js";
 
 const toLuaPath = (p: string) => p.replace(/\\/g, "/");
 
 const FrameSpec = z.union([z.number().int().min(1), z.string(), z.array(z.number().int().min(1)).min(1)]);
 const ColorSpec = z.union([z.string(), z.number().int().min(0).max(255)]);
 const SourceEnum = z.enum(["auto", "staged", "disk", "live"]);
+
+const PreviewRegionSchema = z.object({
+  x: z.number().int(),
+  y: z.number().int(),
+  width: z.number().int().min(1),
+  height: z.number().int().min(1),
+});
 
 const PreviewOptSchema = z
   .union([
@@ -27,6 +35,7 @@ const PreviewOptSchema = z
       onion: z.boolean().optional(),
       columns: z.number().int().min(1).optional(),
       maxSize: z.number().int().min(32).max(2048).optional(),
+      region: PreviewRegionSchema.optional().describe("Optional crop region { x, y, width, height } to zoom into a detail."),
     }),
   ])
   .optional()
@@ -73,6 +82,16 @@ async function sanitizeExportArgs(op: string, args: Record<string, unknown>): Pr
       const absData = resolveUserPath(next.data);
       await fs.mkdir(path.dirname(absData), { recursive: true });
       next.data = toLuaPath(absData);
+    }
+  } else if (op === "export_layers") {
+    if (typeof next.output === "string") {
+      const absDir = resolveUserPath(next.output);
+      await fs.mkdir(absDir, { recursive: true });
+      next.output = toLuaPath(absDir);
+    }
+  } else if (op === "import_image" || op === "copy_layers_from") {
+    if (typeof next.sourceFile === "string") {
+      next.sourceFile = toLuaPath(resolveUserPath(next.sourceFile));
     }
   }
   return next;
@@ -327,7 +346,8 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         onion: z.boolean().optional().describe("Overlay previous frame silhouette in translucent red."),
         columns: z.number().int().min(1).optional().describe("Grid columns when rendering multiple frames."),
         maxSize: z.number().int().min(32).max(2048).optional().describe("Target auto-scale max dimension in px (default 512)."),
-        source: SourceEnum.optional().describe("'auto' (default, prefers staged), 'staged', or 'disk'."),
+        region: PreviewRegionSchema.optional().describe("Optional crop region { x, y, width, height } to zoom into a detail."),
+        source: SourceEnum.optional().describe("'auto' (default), 'live', 'staged', or 'disk'."),
       },
     },
     async ({ file, ...opts }) =>
@@ -622,16 +642,22 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
   server.registerTool(
     "draw_shapes",
     {
-      description: "Draw pixel-perfect line/polyline/polygon, rectangle, or ellipse (outlined or filled).",
+      description:
+        "Draw pixel-perfect line/polyline, rectangle, ellipse, filled polygon, or shaded isometric 3D box.",
       inputSchema: {
         file: z.string(),
-        shape: z.enum(["line", "rect", "ellipse"]),
-        color: ColorSpec,
-        x: z.number().int().optional().describe("For rect/ellipse."),
-        y: z.number().int().optional().describe("For rect/ellipse."),
-        width: z.number().int().min(1).optional().describe("For rect/ellipse."),
-        height: z.number().int().min(1).optional().describe("For rect/ellipse."),
-        filled: z.boolean().optional().describe("For rect/ellipse (default false)."),
+        shape: z.enum(["line", "rect", "ellipse", "polygon", "iso_box"]),
+        color: ColorSpec.optional().describe("Primary color (required for line/rect/ellipse/polygon; fallback for iso_box)."),
+        x: z.number().int().optional().describe("For rect/ellipse (top-left) or iso_box (top-center apex)."),
+        y: z.number().int().optional().describe("For rect/ellipse (top-left) or iso_box (top-center apex)."),
+        width: z.number().int().min(1).optional().describe("For rect/ellipse/iso_box."),
+        height: z.number().int().min(1).optional().describe("For rect/ellipse/iso_box (vertical wall height for iso_box)."),
+        topHeight: z.number().int().min(1).optional().describe("For iso_box: diamond half-height (default width/4)."),
+        topColor: ColorSpec.optional().describe("For iso_box: top face color."),
+        leftColor: ColorSpec.optional().describe("For iso_box: left face color."),
+        rightColor: ColorSpec.optional().describe("For iso_box: right face color."),
+        outlineColor: ColorSpec.optional().describe("Optional outline color for polygon / iso_box."),
+        filled: z.boolean().optional().describe("Fill interior (default false for rect/ellipse, true for polygon)."),
         x1: z.number().int().optional().describe("For 2-point line."),
         y1: z.number().int().optional().describe("For 2-point line."),
         x2: z.number().int().optional().describe("For 2-point line."),
@@ -640,7 +666,7 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
           .array(z.object({ x: z.number().int(), y: z.number().int() }))
           .min(2)
           .optional()
-          .describe("For polyline/polygon (line shape): array of { x, y } vertices."),
+          .describe("For line polyline or polygon (>=3 vertices): array of { x, y } vertices."),
         closed: z.boolean().optional().describe("Connect last point back to first point (for line shape)."),
         layer: z.string().optional(),
         frame: FrameSpec.optional(),
@@ -649,7 +675,13 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
     },
     async ({ file, shape, preview, ...args }) =>
       wrap(async () => {
-        const opMap: Record<string, string> = { line: "draw_line", rect: "draw_rect", ellipse: "draw_ellipse" };
+        const opMap: Record<string, string> = {
+          line: "draw_line",
+          rect: "draw_rect",
+          ellipse: "draw_ellipse",
+          polygon: "draw_polygon",
+          iso_box: "draw_iso_box",
+        };
         const op = opMap[shape];
         return okExec(
           await backend.mutate(file, [{ op, args }], {
@@ -745,18 +777,34 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
     "manage_palette",
     {
       description:
-        "Inspect palette colors, set a custom palette, append colors, or load retro presets (pico-8, gameboy, sweetie-16, db16, db32, endesga-32, grayscale-8) with optional RGB pixel remapping.",
+        "Inspect/edit palette, load retro presets, generate hue-shifted shading ramps (generate_ramp), extract unique colors from pixels (extract), or quantize RGB pixels to a palette with optional ordered dithering (quantize).",
       inputSchema: {
         file: z.string(),
-        action: z.enum(["get", "set", "add", "load_preset"]),
-        colors: z.array(z.string()).min(1).optional().describe("Hex colors (for set/add)."),
-        keepTransparentSlot: z.boolean().optional().describe("Preserve slot 0 transparent in indexed mode (for set, default true)."),
+        action: z.enum(["get", "set", "add", "load_preset", "generate_ramp", "extract", "quantize"]),
+        colors: z.array(z.string()).min(1).optional().describe("Hex colors (for set/add/quantize)."),
+        keepTransparentSlot: z.boolean().optional().describe("Preserve slot 0 transparent in indexed mode (for set/extract, default true)."),
         name: z
           .enum(["pico-8", "gameboy", "sweetie-16", "db16", "db32", "endesga-32", "grayscale-8"])
           .optional()
-          .describe("Preset name (for load_preset)."),
+          .describe("Preset name (for load_preset or quantize)."),
         remap: z.boolean().optional().describe("Snap existing RGB pixels to nearest preset colors (for load_preset)."),
-        source: SourceEnum.optional().describe("For action='get'."),
+        baseColor: z.string().optional().describe("For generate_ramp: midtone base hex color."),
+        from: z.string().optional().describe("For generate_ramp: optional start hex color (pair with 'to')."),
+        to: z.string().optional().describe("For generate_ramp: optional end hex color (pair with 'from')."),
+        steps: z.number().int().min(2).max(32).optional().describe("For generate_ramp: number of colors (default 5)."),
+        shadowShift: z.number().min(-180).max(180).optional().describe("For generate_ramp: hue shift toward shadows in degrees (default -25)."),
+        highlightShift: z.number().min(-180).max(180).optional().describe("For generate_ramp: hue shift toward highlights in degrees (default +20)."),
+        shadowLightness: z.number().min(0.02).max(0.95).optional().describe("For generate_ramp: darkest lightness 0..1."),
+        highlightLightness: z.number().min(0.05).max(0.98).optional().describe("For generate_ramp: brightest lightness 0..1."),
+        saturationBoost: z.number().min(-0.5).max(0.5).optional().describe("For generate_ramp: saturation shift in shadows (default 0.12)."),
+        append: z.boolean().optional().describe("For generate_ramp: append generated ramp to sprite palette (default false)."),
+        maxColors: z.number().int().min(1).max(256).optional().describe("For extract: max colors to return (default 64)."),
+        apply: z.boolean().optional().describe("For extract: replace sprite palette with extracted colors (default false)."),
+        dither: z.enum(["none", "checker", "bayer2x2", "bayer4x4", "bayer8x8"]).optional().describe("For quantize: ordered dithering (default 'none')."),
+        strength: z.number().min(0).max(1).optional().describe("For quantize: dither strength 0..1 (default 0.35)."),
+        layer: z.string().optional().describe("Optional layer filter (for extract/quantize)."),
+        frame: FrameSpec.optional().describe("Optional frame filter (for extract/quantize, default 'all')."),
+        source: SourceEnum.optional().describe("For read-only calls (get, generate_ramp without append, extract without apply)."),
         preview: PreviewOptSchema,
       },
     },
@@ -765,14 +813,24 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         if (action === "get") {
           return okExec(await backend.read(file, [{ op: "get_palette", args: {} }], source as ReadSource | undefined));
         }
+        if (action === "generate_ramp" && !args.append) {
+          return okExec(await backend.read(file, [{ op: "generate_color_ramp", args }], source as ReadSource | undefined));
+        }
+        if (action === "extract" && !args.apply) {
+          return okExec(await backend.read(file, [{ op: "extract_palette", args }], source as ReadSource | undefined));
+        }
         const opMap: Record<string, string> = {
           set: "set_palette",
           add: "add_palette_colors",
           load_preset: "load_palette_preset",
+          generate_ramp: "generate_color_ramp",
+          extract: "extract_palette",
+          quantize: "quantize_palette",
         };
         const op = opMap[action];
+        const opArgs = action === "quantize" && args.name ? { ...args, preset: args.name } : args;
         return okExec(
-          await backend.mutate(file, [{ op, args }], {
+          await backend.mutate(file, [{ op, args: opArgs }], {
             label: action === "load_preset" ? `palette(${args.name})` : op,
             preview: preview as boolean | PreviewOptions | undefined,
           }),
@@ -787,14 +845,17 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
   server.registerTool(
     "export_asset",
     {
-      description: "Export a sprite (staged or disk) to PNG frame(s), animated GIF, or Sprite Sheet (PNG + optional JSON data).",
+      description:
+        "Export a sprite to PNG frame(s), animated GIF, Sprite Sheet (PNG + optional JSON data), or separate per-layer PNGs (format='layers').",
       inputSchema: {
-        file: z.string().describe("Source .aseprite file path."),
-        format: z.enum(["png", "gif", "spritesheet"]),
-        output: z.string().describe("Destination file path (.png or .gif)."),
+        file: z.string().describe("Source .aseprite path or '@active' in Live mode."),
+        format: z.enum(["png", "gif", "spritesheet", "layers"]),
+        output: z.string().describe("Destination file path (.png/.gif) or directory path (for format='layers')."),
         scale: z.number().int().min(1).max(32).optional().describe("Integer nearest-neighbor scale factor (default 1)."),
-        frame: FrameSpec.optional().describe("For png: frame number, 'all', '1-4', or list."),
+        frame: FrameSpec.optional().describe("For png/layers: frame number, 'all', '1-4', or list."),
         layer: z.string().optional().describe("For png: export only this layer/group."),
+        prefix: z.string().optional().describe("For layers: optional filename prefix."),
+        includeHidden: z.boolean().optional().describe("For layers: also export hidden layers (default false)."),
         tag: z.string().optional().describe("For gif/spritesheet: export only this animation tag."),
         type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).optional().describe("For spritesheet layout (default horizontal)."),
         data: z.string().optional().describe("For spritesheet: optional JSON metadata output path."),
@@ -805,7 +866,7 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         borderPadding: z.number().int().min(0).optional().describe("For spritesheet border padding."),
         trim: z.boolean().optional().describe("For spritesheet: trim transparent borders."),
         splitLayers: z.boolean().optional().describe("For spritesheet: split layers into separate cells."),
-        source: SourceEnum.optional().describe("'auto' (default, uses staged copy if active), 'staged', or 'disk'."),
+        source: SourceEnum.optional().describe("'auto' (default), 'live', 'staged', or 'disk'."),
       },
     },
     async ({ file, format, source, ...rawArgs }) =>
@@ -814,6 +875,7 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
           png: "export_png",
           gif: "export_gif",
           spritesheet: "export_spritesheet",
+          layers: "export_layers",
         };
         const op = opMap[format];
         const args = await sanitizeExportArgs(op, rawArgs);
@@ -829,7 +891,7 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
     "run_lua",
     {
       description:
-        "Execute custom Aseprite Lua code against a sprite inside the staged session (safe & undoable). Globals `sprite`, `ops`, and `args` are available; return any JSON-serializable value.",
+        "Execute custom Aseprite Lua code against a sprite inside a staged snapshot or live app.transaction (safe & undoable). Globals `sprite`, `ops`, and `args` are available; return any JSON-serializable value.",
       inputSchema: {
         file: z.string(),
         code: z.string().describe("Lua code to run against `sprite`."),
@@ -848,4 +910,13 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         ),
       ),
   );
+
+  registerProTools(server, backend, {
+    FrameSpec,
+    ColorSpec,
+    SourceEnum,
+    PreviewOptSchema,
+    okExec,
+    wrap,
+  });
 }

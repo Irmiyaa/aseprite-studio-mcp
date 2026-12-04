@@ -91,18 +91,23 @@ Setelah tersambung, kamu bisa langsung menyuruh AI dengan bahasa biasa:
 
 ---
 
-## Daftar 25 MCP Tools
+## Daftar 33 MCP Tools (83 Operasi Lua)
+
+Tool sengaja dikelompokkan berdasarkan domain dengan parameter `action` agar pemakaian token AI tetap hemat dan akurat, sambil menyediakan **83 operasi Lua bersama** untuk mode Staged CLI maupun Live GUI (dilengkapi `instructions` alur kerja pixel art bawaan server MCP).
 
 | Kategori | Tools | Kemampuan |
 | :--- | :--- | :--- |
 | **Live Bridge & Status** | `aseprite_live`, `aseprite_status` | Ganti mode (`auto`/`live`/`staged`), cek koneksi & latency (`ping`), lihat/buka/aktifkan/simpan/tutup tab di Aseprite GUI |
 | **Keamanan, Undo & Batch** | `commit_changes`, `discard_changes`, `undo_redo`, `manage_backups`, `batch_ops` | Eksekusi multi-operasi atomik, commit dengan cek konflik disk (atau simpan live dengan backup), undo/redo (jurnal snapshot atau native `Ctrl+Z`), daftar & rollback backup |
-| **Sprite & Inspeksi** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Buat sprite baru, metadata lengkap, preview PNG inline (zoom, grid, onion skin, single layer), baca peta piksel ASCII, resize/crop/expand/flip/rotate/color-mode |
+| **Sprite & Inspeksi** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Buat sprite baru, metadata lengkap, preview PNG inline (zoom, **crop `region`**, grid, onion skin, single layer), peta piksel ASCII, resize/crop/expand/flip/rotate/color-mode |
 | **Layer & Cel** | `manage_layer`, `manage_cel` | Tambah layer/group, rename, opacity, blend mode, visibility, lock, urutkan, duplikat, merge down, flatten, clear/move/copy cel |
-| **Animasi** | `manage_frames`, `manage_tags` | Tambah/duplikat/hapus frame, durasi ms, animation tags (`forward`, `reverse`, `ping_pong`, `ping_pong_reverse`) |
-| **Menggambar Pixel Art** | `draw_pattern`, `draw_pixels`, `draw_shapes`, `fill_area`, `replace_color`, `add_outline` | Grid ASCII + legend warna, piksel presisi, garis/poligon/kotak/elips, flood fill, tukar warna, outline 4-way/8-way (luar/dalam) |
-| **Palet** | `manage_palette` | Lihat/ubah warna palet, preset retro (`pico-8`, `gameboy`, `sweetie-16`, `db16`, `db32`, `endesga-32`, `grayscale-8`) + opsi remap warna RGB |
-| **Export** | `export_asset` | Export PNG (single / multi-frame), GIF animasi (penuh / per tag), dan spritesheet (PNG + JSON hash/array, trim, padding, split layers) |
+| **Animasi** | `manage_frames`, `manage_tags`, `animate_cels` | Tambah/hapus frame, durasi ms, animation tags, plus **propagate cel, duplikat/balik rentang frame, offset batch, tween posisi/opacity dengan easing, osilasi idle (`sine`/`triangle`), ensure missing cels** |
+| **Gambar & Teks** | `draw_pattern`, `draw_pixels`, `draw_shapes`, `draw_text`, `fill_area`, `replace_color`, `add_outline`, `edit_region` | Grid ASCII, piksel presisi, garis/kotak/elips/**poligon terisi/kotak isometrik 3D**, **font bitmap piksel 5×7 bawaan** (dengan shadow/outline & measure), flood fill, tukar warna, outline, **move/copy/erase region & erase color** |
+| **Efek & Shading** | `apply_effect` | **Atur HSL, brightness/contrast, invert, ordered Bayer dithering (`checker`, `2x2`, `4x4`, `8x8`) gradien & pola, gradien halus/berpita (`maskToSolid`), dan filter konvolusi 3×3** |
+| **Palet** | `manage_palette` | Lihat/ubah palet, preset retro (`pico-8`, `gameboy`, `sweetie-16`, `db16`, `db32`, `endesga-32`, `grayscale-8`), **`generate_ramp` hue-shifting, `extract` warna dari piksel, dan `quantize` dengan dithering opsional** |
+| **Analisis Visual & QA** | `analyze_sprite` | **`compare_frames` diff, `get_bounds` per frame, `lint` (piksel nyasar, island terpisah, cel kosong), `color_stats` (histogram + deteksi warna hampir kembar), `audit_animation`** |
+| **Slices & Tilemaps** | `manage_slices`, `manage_tilemap` | Slice bernama dengan **9-patch `center` & `pivot`**, plus **layer tilemap, tileset, gambar tile, penempatan grid dengan `flipX`/`flipY`/`flipD`, baca tile** |
+| **Export & Import** | `export_asset`, `import_asset` | Export PNG, GIF (penuh/tag), spritesheet (PNG+JSON), **PNG terpisah per layer (`format='layers'`)**; **import gambar eksternal (PNG/GIF/BMP) atau salin layer dari file `.aseprite` lain** |
 | **Script Kustom** | `run_lua` | Jalankan script Lua Aseprite kustom secara aman dalam snapshot staged atau `app.transaction` di mode Live |
 
 ### Target Khusus di Mode Live (parameter `file`)
@@ -146,11 +151,17 @@ Saat Live Bridge tersambung, semua tool menerima:
 ## Menjalankan Pengujian
 
 ```bash
-# Pengujian E2E Stage 1 (Mode Staged CLI, 13 skenario pada 25 tools)
+# Pengujian E2E Stage 1 (Mode Staged CLI, 14 skenario pada 33 tools + audit schema)
 npm run test:e2e
 
 # Pengujian E2E Stage 2 (Ekstensi Lua Aseprite asli + WebSocket Live Bridge + HybridBackend)
 npm run test:live
+
+# Pengujian E2E Stage 3 (Efek, dithering, ramp, teks, tweening, analisis, slices, tilemaps, import)
+npm run test:stage3
+
+# Jalankan semua suite pengujian
+npm run test:all
 ```
 
 ---

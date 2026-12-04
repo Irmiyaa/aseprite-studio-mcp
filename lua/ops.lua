@@ -39,6 +39,9 @@ local function def(name, mutating, fn)
   H[name] = fn
   if mutating then M.mutating[name] = true end
 end
+M.def = def
+M.int = int
+M.clamp = clamp
 
 -- Converts Aseprite's C++ JsonObj userdata (from json.decode) into native Lua tables
 -- so type(x) == "table", pairs(), ipairs(), and #x behave uniformly everywhere.
@@ -502,7 +505,14 @@ end
 -- Builds a scaled, background-filled preview image with optional pixel grid.
 function M.previewImage(sprite, frames, opts)
   opts = opts or {}
-  local W, H = sprite.width, sprite.height
+  local rx, ry, W, H = 0, 0, sprite.width, sprite.height
+  if type(opts.region) == "table" then
+    rx = int(opts.region.x, "region.x", 0)
+    ry = int(opts.region.y, "region.y", 0)
+    W = int(opts.region.width, "region.width", sprite.width - rx)
+    H = int(opts.region.height, "region.height", sprite.height - ry)
+    if W < 1 or H < 1 then fail("preview region width and height must be positive (got %dx%d)", W, H) end
+  end
   local count = #frames
   if count == 0 then fail("at least one frame is required for render_preview") end
   local cols = count
@@ -543,9 +553,21 @@ function M.previewImage(sprite, frames, opts)
     local row = math.floor((i - 1) / cols)
     local ox = col * (W * scale + gap)
     local oy = row * (H * scale + gap)
-    local frameImg = M.renderRGB(sprite, f, onlyLayer)
+    local fullImg = M.renderRGB(sprite, f, onlyLayer)
+    local frameImg = fullImg
+    if rx ~= 0 or ry ~= 0 or W ~= sprite.width or H ~= sprite.height then
+      frameImg = Image(W, H, ColorMode.RGB)
+      frameImg:clear(0)
+      frameImg:putImage(fullImg, Point(-rx, -ry))
+    end
     if opts.onion and f > 1 then
-      local prev = M.renderRGB(sprite, f - 1, onlyLayer)
+      local prevFull = M.renderRGB(sprite, f - 1, onlyLayer)
+      local prev = prevFull
+      if rx ~= 0 or ry ~= 0 or W ~= sprite.width or H ~= sprite.height then
+        prev = Image(W, H, ColorMode.RGB)
+        prev:clear(0)
+        prev:putImage(prevFull, Point(-rx, -ry))
+      end
       for y = 0, H - 1 do
         for x = 0, W - 1 do
           local v = prev:getPixel(x, y)
@@ -754,6 +776,7 @@ def("render_preview", false, function(sprite, args)
   local img, scale = M.previewImage(sprite, frames, {
     scale = args.scale, background = args.background, grid = args.grid,
     layer = args.layer, onion = args.onion, columns = args.columns, maxSize = args.maxSize,
+    region = args.region,
   })
   img:saveAs(args.output)
   return { output = args.output, scale = scale, width = img.width, height = img.height, frames = frames }
@@ -1540,5 +1563,11 @@ def("run_lua", true, function(sprite, args)
   if type(r) == "userdata" then r = tostring(r) end
   return { result = r }
 end)
+
+M.checkDrawable = checkDrawable
+M.imageLayers = imageLayers
+M.put = put
+M.rgbaDist = rgbaDist
+M.setPaletteColors = setPaletteColors
 
 return M

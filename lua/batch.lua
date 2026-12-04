@@ -21,6 +21,8 @@ local response = { ok = true, results = {} }
 
 local ok, err = xpcall(function()
   local M = dofile(params.lib .. "/ops.lua")
+  local proPath = params.lib .. "/ops_pro.lua"
+  if app.fs.isFile(proPath) then dofile(proPath)(M) end
   local req = M.unwrapJson(json.decode(readFile(params.req)))
 
   local sprite

@@ -91,18 +91,23 @@ Once connected, just ask your AI assistant in plain language:
 
 ---
 
-## All 25 MCP Tools
+## All 33 MCP Tools (83 Lua Operations)
+
+Tools are intentionally grouped by domain using an `action` parameter to keep LLM token usage low and tool selection accurate, while exposing **83 shared operations** across both Staged CLI and Live GUI modes (plus built-in MCP workflow `instructions`).
 
 | Category | Tools | What They Do |
 | :--- | :--- | :--- |
 | **Live Bridge & Status** | `aseprite_live`, `aseprite_status` | Switch mode (`auto`/`live`/`staged`), check connection & latency (`ping`), list/open/activate/save/close open tabs in Aseprite GUI |
 | **Safety, Undo & Batch** | `commit_changes`, `discard_changes`, `undo_redo`, `manage_backups`, `batch_ops` | Atomic multi-op batches, staged commit with conflict check (or live save with backup), undo/redo (snapshot journal or native `Ctrl+Z`), pre-save backup listing & rollback |
-| **Sprite & Inspection** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Create sprites with presets, full metadata inspection, inline PNG previews (zoom, grid, onion skin, single layer), ASCII pixel readout, resize/crop/expand/flip/rotate/color-mode |
+| **Sprite & Inspection** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Create sprites with presets, full metadata inspection, inline PNG previews (zoom, **`region` crop**, grid, onion skin, single layer), ASCII pixel readout, resize/crop/expand/flip/rotate/color-mode |
 | **Layers & Cels** | `manage_layer`, `manage_cel` | Add layers/groups, rename, opacity, blend mode, visibility, lock, reorder, duplicate, merge down, flatten, clear/move/copy cels |
-| **Animation** | `manage_frames`, `manage_tags` | Add/duplicate/delete frames, set durations (ms), manage animation tags (`forward`, `reverse`, `ping_pong`, `ping_pong_reverse`) |
-| **Pixel Art Drawing** | `draw_pattern`, `draw_pixels`, `draw_shapes`, `fill_area`, `replace_color`, `add_outline` | ASCII pixel grids with color legends, individual pixels, lines/polylines/polygons/rects/ellipses, flood fill, color swap, 4-way/8-way inside/outside outlines |
-| **Palettes** | `manage_palette` | Inspect/edit palette entries, load retro presets (`pico-8`, `gameboy`, `sweetie-16`, `db16`, `db32`, `endesga-32`, `grayscale-8`) with optional RGB color remapping |
-| **Export** | `export_asset` | Export PNGs (single or multi-frame), animated GIFs (full or per-tag), and spritesheets (PNG + JSON hash/array, trim, padding, split layers) |
+| **Animation** | `manage_frames`, `manage_tags`, `animate_cels` | Frame add/delete/durations, animation tags, plus **propagate cels, duplicate/reverse frame ranges, batch offset, eased position/opacity tweening, sinusoidal/triangle oscillate, ensure missing cels** |
+| **Drawing & Text** | `draw_pattern`, `draw_pixels`, `draw_shapes`, `draw_text`, `fill_area`, `replace_color`, `add_outline`, `edit_region` | ASCII grids, exact pixels, line/rect/ellipse/**filled polygon/isometric 3D box**, **built-in 5×7 pixel bitmap text** (with shadow/outline & measure), flood fill, color swap, outlines, **move/copy/erase region & erase color** |
+| **Effects & Shading** | `apply_effect` | **HSL adjustment, brightness/contrast, invert, ordered Bayer dithering (`checker`, `2x2`, `4x4`, `8x8`) gradients & patterns, smooth/banded gradients (`maskToSolid`), and 3×3 convolution filters** |
+| **Palettes** | `manage_palette` | Inspect/edit palettes, retro presets (`pico-8`, `gameboy`, `sweetie-16`, `db16`, `db32`, `endesga-32`, `grayscale-8`), **hue-shifted `generate_ramp`, `extract` from pixels, and `quantize` with optional Bayer dithering** |
+| **Visual Analysis & QA** | `analyze_sprite` | **`compare_frames` diff, per-frame `get_bounds`, `lint` (lone stray pixels, detached islands, empty cels), `color_stats` (histogram + near-duplicate drift), `audit_animation`** |
+| **Slices & Tilemaps** | `manage_slices`, `manage_tilemap` | Named slices with **9-patch `center` & `pivot`**, plus **tilemap layers, tileset slot creation, tile drawing, grid placement with `flipX`/`flipY`/`flipD`, tile queries** |
+| **Export & Import** | `export_asset`, `import_asset` | Export PNG, GIF (full/tag), spritesheet (PNG+JSON), **separate per-layer PNGs (`format='layers'`)**; **import external images (PNG/GIF/BMP) or copy layers across `.aseprite` files** |
 | **Custom Scripting** | `run_lua` | Run custom Aseprite Lua scripts safely inside a staged snapshot or live `app.transaction` |
 
 ### Special Live Mode Targets (`file` parameter)
@@ -146,11 +151,17 @@ When Live Bridge is connected, every tool accepts:
 ## Running Tests
 
 ```bash
-# Stage 1 E2E test suite (Staged CLI mode, 13 checks across 25 tools)
+# Stage 1 E2E test suite (Staged CLI mode, 14 checks across 33 tools + schema audit)
 npm run test:e2e
 
 # Stage 2 E2E test suite (Real Aseprite extension.lua + WebSocket Live Bridge + HybridBackend)
 npm run test:live
+
+# Stage 3 E2E test suite (Effects, dithering, ramps, text, tweening, analysis, slices, tilemaps, import)
+npm run test:stage3
+
+# Run all 3 suites
+npm run test:all
 ```
 
 ---
