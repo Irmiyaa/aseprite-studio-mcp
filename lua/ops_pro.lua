@@ -1791,4 +1791,565 @@ return function(M)
     if not okCopy then error(errCopy, 0) end
     return { sourceFile = srcPath, copied = copied }
   end)
+
+  -- -------------------------------------------------------------------------
+  -- 10. Stage 4 — Combat VFX, Organic Motion & Batch Export Pack
+  -- -------------------------------------------------------------------------
+
+  local function solidBounds(img, sprite)
+    local minX, minY, maxX, maxY = img.width, img.height, -1, -1
+    local isIdx = (sprite.colorMode == ColorMode.INDEXED)
+    local transp = sprite.transparentColor
+    for y = 0, img.height - 1 do
+      for x = 0, img.width - 1 do
+        local v = img:getPixel(x, y)
+        local solid = isIdx and (v ~= transp)
+          or (sprite.colorMode == ColorMode.GRAY and pc.grayaA(v) > 0)
+          or (not isIdx and sprite.colorMode ~= ColorMode.GRAY and pc.rgbaA(v) > 0)
+        if solid then
+          if x < minX then minX = x end
+          if y < minY then minY = y end
+          if x > maxX then maxX = x end
+          if y > maxY then maxY = y end
+        end
+      end
+    end
+    return minX, minY, maxX, maxY
+  end
+
+  local function isSolidPixel(v, sprite)
+    if sprite.colorMode == ColorMode.INDEXED then return v ~= sprite.transparentColor end
+    if sprite.colorMode == ColorMode.GRAY then return pc.grayaA(v) > 0 end
+    return pc.rgbaA(v) > 0
+  end
+
+  local function findOrCreateLayer(sprite, name)
+    for _, l in ipairs(imageLayers(sprite)) do
+      if l.name == name or layerPath(l) == name then return l, false end
+    end
+    local l = sprite:newLayer()
+    l.name = name
+    return l, true
+  end
+
+  def("hit_flash", true, function(sprite, args)
+    local layers = targetLayers(sprite, args.layers or args.layer)
+    local frames = M.frameList(sprite, args.frame or args.frames, 1)
+    local fc = M.parseColor(args.color or "#ffffff")
+    local mix = clamp(tonumber(args.mix) or 1.0, 0, 1)
+    local x0, y0, w, h = rectBounds(sprite, args)
+    local x1 = math.min(sprite.width - 1, x0 + w - 1)
+    local y1 = math.min(sprite.height - 1, y0 + h - 1)
+    local affected = 0
+    for _, layer in ipairs(layers) do
+      for _, f in ipairs(frames) do
+        local img = M.workImage(sprite, layer, f)
+        local changed = 0
+        for y = y0, y1 do
+          for x = x0, x1 do
+            local v = img:getPixel(x, y)
+            if isSolidPixel(v, sprite) then
+              local r, g, b, a = M.pixelRGBA(sprite, v, sprite.colorMode)
+              local nr = r + (fc.r - r) * mix
+              local ng = g + (fc.g - g) * mix
+              local nb = b + (fc.b - b) * mix
+              img:drawPixel(x, y, encodeRGBA(sprite, nr, ng, nb, a))
+              changed = changed + 1
+            end
+          end
+        end
+        if changed > 0 then
+          M.commitImage(sprite, layer, f, img)
+          affected = affected + changed
+        end
+      end
+    end
+    return { layers = #layers, frames = #frames, mix = mix, pixelsAffected = affected }
+  end)
+
+  def("silhouette_aura", true, function(sprite, args)
+    local targetName = args.targetLayer or args.layer or fail("targetLayer is required for silhouette_aura")
+    local dstLayer, created = findOrCreateLayer(sprite, targetName)
+    checkDrawable(dstLayer)
+    local frames = M.frameList(sprite, args.frame or args.frames, 1)
+    local thickness = clamp(int(args.thickness, "thickness", 2), 1, 8)
+    local conn = (tonumber(args.connectivity) == 4) and 4 or 8
+    local innerVal = M.pixelValue(sprite, args.color or "#59e0f0")
+    local outerVal = args.outerColor and M.pixelValue(sprite, args.outerColor) or nil
+    local clearTarget = args.clearTarget == true
+    local transp = (sprite.colorMode == ColorMode.INDEXED) and sprite.transparentColor or 0
+    local totalDrawn = 0
+    for _, f in ipairs(frames) do
+      local mask, W, H, bounds = M.silhouetteMask(sprite, f, args.sourceLayers, dstLayer)
+      local dstImg
+      if clearTarget then
+        dstImg = Image(sprite.spec)
+        dstImg:clear(transp)
+      else
+        dstImg = M.workImage(sprite, dstLayer, f)
+      end
+      if not bounds.empty then
+        if outerVal and thickness > 1 then
+          totalDrawn = totalDrawn + M.outlineMask(dstImg, mask, W, H, outerVal, thickness, conn, bounds)
+          local innerR = math.max(1, math.floor(thickness / 2))
+          totalDrawn = totalDrawn + M.outlineMask(dstImg, mask, W, H, innerVal, innerR, conn, bounds)
+        else
+          totalDrawn = totalDrawn + M.outlineMask(dstImg, mask, W, H, innerVal, thickness, conn, bounds)
+        end
+      end
+      M.commitImage(sprite, dstLayer, f, dstImg)
+    end
+    return {
+      targetLayer = layerPath(dstLayer),
+      createdLayer = created,
+      frames = #frames,
+      thickness = thickness,
+      pixelsDrawn = totalDrawn,
+    }
+  end)
+
+  def("tween_cel_rotation", true, function(sprite, args)
+    local layer = M.findLayer(sprite, args.layer)
+    checkDrawable(layer)
+    local from = M.frameNumber(sprite, args.from or args.frame, 1)
+    local to = M.frameNumber(sprite, args.to or args.from or args.frame, #sprite.frames)
+    if to < from then fail("'to' must be >= 'from'") end
+    local startAngle = tonumber(args.startAngle) or 0
+    local endAngle = tonumber(args.endAngle)
+    if endAngle == nil then fail("endAngle (degrees) is required for tween_rotation") end
+    local easing = args.easing or "linear"
+    local autoCopy = args.autoCopy ~= false
+    local baseImg = M.workImage(sprite, layer, from)
+    local bMinX, bMinY, bMaxX, bMaxY = solidBounds(baseImg, sprite)
+    if bMaxX < bMinX then fail("source layer '%s' is empty on frame %d", layerPath(layer), from) end
+    local px = tonumber(args.pivotX) or ((bMinX + bMaxX) * 0.5)
+    local py = tonumber(args.pivotY) or ((bMinY + bMaxY) * 0.5)
+    local transp = (sprite.colorMode == ColorMode.INDEXED) and sprite.transparentColor or 0
+    local W, H = sprite.width, sprite.height
+    local updated = {}
+    for f = from, to do
+      local t = (to == from) and 1 or ((f - from) / (to - from))
+      local e = ease(easing, t)
+      local deg = startAngle + (endAngle - startAngle) * e
+      local rad = deg * math.pi / 180
+      local cosA, sinA = math.cos(rad), math.sin(rad)
+      local src = autoCopy and baseImg or M.workImage(sprite, layer, f)
+      local dst = Image(sprite.spec)
+      dst:clear(transp)
+      for y = 0, H - 1 do
+        local dy = y - py
+        for x = 0, W - 1 do
+          local dx = x - px
+          local sx = round(px + dx * cosA + dy * sinA)
+          local sy = round(py - dx * sinA + dy * cosA)
+          if sx >= 0 and sx < W and sy >= 0 and sy < H then
+            local v = src:getPixel(sx, sy)
+            if isSolidPixel(v, sprite) then dst:drawPixel(x, y, v) end
+          end
+        end
+      end
+      M.commitImage(sprite, layer, f, dst)
+      updated[#updated + 1] = { frame = f, angle = math.floor(deg * 100 + 0.5) / 100 }
+    end
+    return { layer = layerPath(layer), pivotX = px, pivotY = py, easing = easing, updated = updated }
+  end)
+
+  def("squash_stretch_cels", true, function(sprite, args)
+    local layer = M.findLayer(sprite, args.layer)
+    checkDrawable(layer)
+    local from = M.frameNumber(sprite, args.from or args.frame, 1)
+    local to = M.frameNumber(sprite, args.to or args.from or args.frame, from)
+    if to < from then fail("'to' must be >= 'from'") end
+    local sX0 = tonumber(args.startScaleX) or 1.0
+    local sY0 = tonumber(args.startScaleY) or 1.0
+    local sX1 = tonumber(args.endScaleX or args.scaleX) or 1.0
+    local sY1 = tonumber(args.endScaleY or args.scaleY) or 1.0
+    if sX0 <= 0.05 or sY0 <= 0.05 or sX1 <= 0.05 or sY1 <= 0.05 then
+      fail("scaleX/scaleY must be > 0.05")
+    end
+    local easing = args.easing or "linear"
+    local autoCopy = args.autoCopy ~= false
+    local baseImg = M.workImage(sprite, layer, from)
+    local bMinX, bMinY, bMaxX, bMaxY = solidBounds(baseImg, sprite)
+    if bMaxX < bMinX then fail("source layer '%s' is empty on frame %d", layerPath(layer), from) end
+    -- Default pivot: bottom-center for natural grounded squash & stretch
+    local px = tonumber(args.pivotX) or ((bMinX + bMaxX) * 0.5)
+    local py = tonumber(args.pivotY) or bMaxY
+    local transp = (sprite.colorMode == ColorMode.INDEXED) and sprite.transparentColor or 0
+    local W, H = sprite.width, sprite.height
+    local updated = {}
+    for f = from, to do
+      local t = (to == from) and 1 or ((f - from) / (to - from))
+      local e = ease(easing, t)
+      local sxScale = sX0 + (sX1 - sX0) * e
+      local syScale = sY0 + (sY1 - sY0) * e
+      local src = autoCopy and baseImg or M.workImage(sprite, layer, f)
+      local dst = Image(sprite.spec)
+      dst:clear(transp)
+      for y = 0, H - 1 do
+        local sy = round(py + (y - py) / syScale)
+        if sy >= 0 and sy < H then
+          for x = 0, W - 1 do
+            local sx = round(px + (x - px) / sxScale)
+            if sx >= 0 and sx < W then
+              local v = src:getPixel(sx, sy)
+              if isSolidPixel(v, sprite) then dst:drawPixel(x, y, v) end
+            end
+          end
+        end
+      end
+      M.commitImage(sprite, layer, f, dst)
+      updated[#updated + 1] = {
+        frame = f,
+        scaleX = math.floor(sxScale * 1000 + 0.5) / 1000,
+        scaleY = math.floor(syScale * 1000 + 0.5) / 1000,
+      }
+    end
+    return { layer = layerPath(layer), pivotX = px, pivotY = py, easing = easing, updated = updated }
+  end)
+
+  def("wave_deform_cels", true, function(sprite, args)
+    local layer = M.findLayer(sprite, args.layer)
+    checkDrawable(layer)
+    local from = M.frameNumber(sprite, args.from or args.frame, 1)
+    local to = M.frameNumber(sprite, args.to or args.from or args.frame, #sprite.frames)
+    if to < from then fail("'to' must be >= 'from'") end
+    local axis = (args.axis or "x"):lower()
+    if axis ~= "x" and axis ~= "y" then fail("axis must be 'x' or 'y'") end
+    local amplitude = tonumber(args.amplitude) or 3
+    local wavelength = math.max(2, tonumber(args.wavelength) or 24)
+    local cycles = tonumber(args.cycles) or 1
+    local phase0 = tonumber(args.phase) or 0
+    local anchor = (args.anchor or "start"):lower()
+    if anchor ~= "start" and anchor ~= "end" and anchor ~= "none" then
+      fail("anchor must be 'start', 'end', or 'none'")
+    end
+    local autoCopy = args.autoCopy ~= false
+    local baseImg = M.workImage(sprite, layer, from)
+    local bMinX, bMinY, bMaxX, bMaxY = solidBounds(baseImg, sprite)
+    if bMaxX < bMinX then fail("source layer '%s' is empty on frame %d", layerPath(layer), from) end
+    local spanX = math.max(1, bMaxX - bMinX)
+    local spanY = math.max(1, bMaxY - bMinY)
+    local transp = (sprite.colorMode == ColorMode.INDEXED) and sprite.transparentColor or 0
+    local W, H = sprite.width, sprite.height
+    local count = to - from + 1
+    local updated = {}
+    for f = from, to do
+      local tPhase = ((f - from) / count) * cycles + phase0
+      local src = autoCopy and baseImg or M.workImage(sprite, layer, f)
+      local dst = Image(sprite.spec)
+      dst:clear(transp)
+      if axis == "x" then
+        for x = 0, W - 1 do
+          local u = clamp((x - bMinX) / spanX, 0, 1)
+          local pin = (anchor == "start") and u or ((anchor == "end") and (1 - u) or 1)
+          local shift = round(amplitude * pin * math.sin(((x - bMinX) / wavelength - tPhase) * 2 * math.pi))
+          for y = 0, H - 1 do
+            local sy = y - shift
+            if sy >= 0 and sy < H then
+              local v = src:getPixel(x, sy)
+              if isSolidPixel(v, sprite) then dst:drawPixel(x, y, v) end
+            end
+          end
+        end
+      else
+        for y = 0, H - 1 do
+          local u = clamp((y - bMinY) / spanY, 0, 1)
+          local pin = (anchor == "start") and u or ((anchor == "end") and (1 - u) or 1)
+          local shift = round(amplitude * pin * math.sin(((y - bMinY) / wavelength - tPhase) * 2 * math.pi))
+          for x = 0, W - 1 do
+            local sx = x - shift
+            if sx >= 0 and sx < W then
+              local v = src:getPixel(sx, y)
+              if isSolidPixel(v, sprite) then dst:drawPixel(x, y, v) end
+            end
+          end
+        end
+      end
+      M.commitImage(sprite, layer, f, dst)
+      updated[#updated + 1] = { frame = f, phase = math.floor(tPhase * 1000 + 0.5) / 1000 }
+    end
+    return { layer = layerPath(layer), axis = axis, anchor = anchor, amplitude = amplitude, updated = updated }
+  end)
+
+  def("smear_trail_cels", true, function(sprite, args)
+    local srcName = args.sourceLayer or args.layer or fail("sourceLayer is required for smear_trail")
+    local dstName = args.targetLayer or fail("targetLayer is required for smear_trail")
+    local srcLayer = M.findLayer(sprite, srcName)
+    checkDrawable(srcLayer)
+    local dstLayer, created = findOrCreateLayer(sprite, dstName)
+    checkDrawable(dstLayer)
+    local from = M.frameNumber(sprite, args.from or args.frame, 1)
+    local to = M.frameNumber(sprite, args.to or args.from or args.frame, #sprite.frames)
+    if to < from then fail("'to' must be >= 'from'") end
+    local steps = clamp(int(args.steps, "steps", 3), 1, 8)
+    local overrideColor = args.color and M.parseColor(args.color) or nil
+    local overrideVal = args.color and M.pixelValue(sprite, args.color) or nil
+    local fadeAlpha = args.fadeAlpha ~= false
+    local excludeCurrent = args.excludeCurrent ~= false
+    local clearTarget = args.clearTarget == true
+    local manualDx = args.dx and tonumber(args.dx) or nil
+    local manualDy = args.dy and tonumber(args.dy) or nil
+    local transp = (sprite.colorMode == ColorMode.INDEXED) and sprite.transparentColor or 0
+    local W, H = sprite.width, sprite.height
+
+    local function centroid(img)
+      local sx, sy, cnt = 0, 0, 0
+      for y = 0, H - 1 do
+        for x = 0, W - 1 do
+          if isSolidPixel(img:getPixel(x, y), sprite) then
+            sx = sx + x
+            sy = sy + y
+            cnt = cnt + 1
+          end
+        end
+      end
+      if cnt == 0 then return nil, nil end
+      return sx / cnt, sy / cnt
+    end
+
+    local updated = {}
+    for f = from, to do
+      local curImg = M.workImage(sprite, srcLayer, f)
+      local vx, vy = manualDx, manualDy
+      if vx == nil or vy == nil then
+        if f > 1 then
+          local prevImg = M.workImage(sprite, srcLayer, f - 1)
+          local cx1, cy1 = centroid(prevImg)
+          local cx2, cy2 = centroid(curImg)
+          if cx1 and cx2 then
+            vx = vx or (cx2 - cx1)
+            vy = vy or (cy2 - cy1)
+          end
+        end
+      end
+      vx = vx or 0
+      vy = vy or 0
+      local dstImg
+      if clearTarget then
+        dstImg = Image(sprite.spec)
+        dstImg:clear(transp)
+      else
+        dstImg = M.workImage(sprite, dstLayer, f)
+      end
+      local drawn = 0
+      if math.abs(vx) >= 0.5 or math.abs(vy) >= 0.5 then
+        local minX, minY, maxX, maxY = solidBounds(curImg, sprite)
+        if maxX >= minX then
+          for s = steps, 1, -1 do
+            local frac = s / (steps + 1)
+            local ox = round(-vx * frac)
+            local oy = round(-vy * frac)
+            local alphaMul = fadeAlpha and (1 - frac * 0.72) or 1.0
+            for y = minY, maxY do
+              local dy = y + oy
+              if dy >= 0 and dy < H then
+                for x = minX, maxX do
+                  local dx = x + ox
+                  if dx >= 0 and dx < W then
+                    local v = curImg:getPixel(x, y)
+                    if isSolidPixel(v, sprite) then
+                      if not (excludeCurrent and isSolidPixel(curImg:getPixel(dx, dy), sprite)) then
+                        if sprite.colorMode == ColorMode.RGB then
+                          local r, g, b, a
+                          if overrideColor then
+                            r, g, b, a = overrideColor.r, overrideColor.g, overrideColor.b, overrideColor.a or 255
+                          else
+                            r, g, b, a = M.pixelRGBA(sprite, v, sprite.colorMode)
+                          end
+                          local na = clamp(round(a * alphaMul), 24, 255)
+                          dstImg:drawPixel(dx, dy, pc.rgba(r, g, b, na))
+                        else
+                          dstImg:drawPixel(dx, dy, overrideVal or v)
+                        end
+                        drawn = drawn + 1
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      M.commitImage(sprite, dstLayer, f, dstImg)
+      updated[#updated + 1] = {
+        frame = f,
+        vx = math.floor(vx * 100 + 0.5) / 100,
+        vy = math.floor(vy * 100 + 0.5) / 100,
+        pixelsDrawn = drawn,
+      }
+    end
+    return {
+      sourceLayer = layerPath(srcLayer),
+      targetLayer = layerPath(dstLayer),
+      createdLayer = created,
+      steps = steps,
+      updated = updated,
+    }
+  end)
+
+  def("export_pack", false, function(sprite, args)
+    local outDir = args.output or fail("output directory is required for export_pack")
+    if outDir:sub(-1) ~= "/" and outDir:sub(-1) ~= "\\" then outDir = outDir .. "/" end
+    local defaultPrefix = (sprite.filename and sprite.filename ~= "")
+      and (app.fs.fileTitle(sprite.filename))
+      or "sprite"
+    local prefix = (args.prefix and args.prefix ~= "") and args.prefix or defaultPrefix
+    local sheetTypeMap = {
+      horizontal = SpriteSheetType.HORIZONTAL,
+      vertical = SpriteSheetType.VERTICAL,
+      rows = SpriteSheetType.ROWS,
+      columns = SpriteSheetType.COLUMNS,
+      packed = SpriteSheetType.PACKED,
+    }
+    local sheetType = sheetTypeMap[(args.sheetType or args.type or "rows"):lower()]
+    if not sheetType then fail("sheetType must be horizontal, vertical, rows, columns, or packed") end
+    local dataFormat = ((args.dataFormat or "array"):lower() == "hash")
+      and SpriteSheetDataFormat.JSON_HASH
+      or SpriteSheetDataFormat.JSON_ARRAY
+    local includeMaster = args.includeMaster ~= false
+    local includeStrips = args.includeStrips ~= false
+    local includeGifs = args.includeGifs ~= false
+    local masterScale = clamp(int(args.masterScale or args.scale, "masterScale", 1), 1, 16)
+    local stripScale = clamp(int(args.stripScale, "stripScale", 1), 1, 16)
+    local gifScale = clamp(int(args.gifScale, "gifScale", 3), 1, 16)
+    local columns = args.columns and int(args.columns, "columns", 12) or 12
+    local padding = int(args.padding, "padding", 0)
+    local borderPadding = int(args.borderPadding, "borderPadding", 0)
+    local trim = args.trim == true
+
+    -- Build tag list (specified subset or all sprite tags)
+    local tagList = {}
+    if type(args.tags) == "table" and #args.tags > 0 then
+      for _, name in ipairs(args.tags) do
+        local tg = M.findTag(sprite, name)
+        tagList[#tagList + 1] = {
+          name = tg.name,
+          slug = tg.name:gsub("[^%w%-%_]+", "_"),
+          from = tg.fromFrame.frameNumber,
+          to = tg.toFrame.frameNumber,
+        }
+      end
+    else
+      for _, tg in ipairs(sprite.tags) do
+        tagList[#tagList + 1] = {
+          name = tg.name,
+          slug = tg.name:gsub("[^%w%-%_]+", "_"),
+          from = tg.fromFrame.frameNumber,
+          to = tg.toFrame.frameNumber,
+        }
+      end
+    end
+
+    local masterInfo = nil
+    local strips = {}
+    local gifs = {}
+
+    local function cloneScaled(srcSpr, sc)
+      local c = Sprite(srcSpr)
+      if sc > 1 then c:resize(srcSpr.width * sc, srcSpr.height * sc) end
+      return c
+    end
+
+    local okExp, errExp = pcall(function()
+      -- 1. Master spritesheet + JSON metadata
+      if includeMaster then
+        local mSrc = (masterScale > 1) and cloneScaled(sprite, masterScale) or sprite
+        local okM, errM = pcall(function()
+          app.sprite = mSrc
+          local texPath = outDir .. prefix .. "_spritesheet.png"
+          local jsonPath = outDir .. prefix .. "_spritesheet.json"
+          local params = {
+            ui = false,
+            askOverwrite = false,
+            type = sheetType,
+            textureFilename = texPath,
+            dataFilename = jsonPath,
+            dataFormat = dataFormat,
+            borderPadding = borderPadding,
+            shapePadding = padding,
+            innerPadding = 0,
+            trim = trim,
+            listTags = true,
+            listLayers = true,
+            listSlices = true,
+          }
+          if sheetType == SpriteSheetType.ROWS then params.columns = columns end
+          if args.rows then params.rows = int(args.rows, "rows", 1) end
+          app.command.ExportSpriteSheet(params)
+          masterInfo = { texture = texPath, data = jsonPath, scale = masterScale }
+        end)
+        if mSrc ~= sprite then pcall(function() mSrc:close() end) end
+        app.sprite = sprite
+        if not okM then error(errM, 0) end
+      end
+
+      -- 2. Per-tag horizontal PNG strips
+      if includeStrips and #tagList > 0 then
+        local sSrc = (stripScale > 1) and cloneScaled(sprite, stripScale) or sprite
+        local okS, errS = pcall(function()
+          app.sprite = sSrc
+          for _, t in ipairs(tagList) do
+            local stripPath = outDir .. prefix .. "_" .. t.slug .. ".png"
+            app.command.ExportSpriteSheet {
+              ui = false,
+              askOverwrite = false,
+              type = SpriteSheetType.HORIZONTAL,
+              tag = t.name,
+              textureFilename = stripPath,
+              trim = trim,
+            }
+            strips[#strips + 1] = { tag = t.name, path = stripPath, frames = t.to - t.from + 1, scale = stripScale }
+          end
+        end)
+        if sSrc ~= sprite then pcall(function() sSrc:close() end) end
+        app.sprite = sprite
+        if not okS then error(errS, 0) end
+      end
+
+      -- 3. Per-tag scaled animated GIFs (resize once, slice via direct drawSprite)
+      if includeGifs and #tagList > 0 then
+        local gSrc = cloneScaled(sprite, gifScale)
+        local okG, errG = pcall(function()
+          app.sprite = gSrc
+          for _, t in ipairs(tagList) do
+            local sub = Sprite(gSrc.width, gSrc.height, gSrc.colorMode)
+            local okSub, errSub = pcall(function()
+              sub:setPalette(gSrc.palettes[1])
+              local nFrames = t.to - t.from + 1
+              for _ = 2, nFrames do sub:newEmptyFrame() end
+              local flat = sub.layers[1]
+              for idx = 0, nFrames - 1 do
+                local srcF = t.from + idx
+                local img = Image(gSrc.width, gSrc.height, gSrc.colorMode)
+                img:drawSprite(gSrc, srcF, Point(0, 0))
+                sub:newCel(flat, idx + 1, img, Point(0, 0))
+                sub.frames[idx + 1].duration = gSrc.frames[srcF].duration
+              end
+              local gifPath = outDir .. prefix .. "_" .. t.slug .. ".gif"
+              sub:saveCopyAs(gifPath)
+              gifs[#gifs + 1] = { tag = t.name, path = gifPath, frames = nFrames, scale = gifScale }
+            end)
+            pcall(function() sub:close() end)
+            if not okSub then error(errSub, 0) end
+          end
+        end)
+        pcall(function() gSrc:close() end)
+        app.sprite = sprite
+        if not okG then error(errG, 0) end
+      end
+    end)
+    app.sprite = sprite
+    if not okExp then error(errExp, 0) end
+
+    return {
+      outputDir = outDir,
+      prefix = prefix,
+      tagCount = #tagList,
+      master = masterInfo,
+      strips = strips,
+      gifs = gifs,
+    }
+  end)
 end

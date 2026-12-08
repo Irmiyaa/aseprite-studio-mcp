@@ -91,24 +91,24 @@ Once connected, just ask your AI assistant in plain language:
 
 ---
 
-## All 33 MCP Tools (83 Lua Operations)
+## All 33 MCP Tools (90 Lua Operations)
 
-Tools are intentionally grouped by domain using an `action` parameter to keep LLM token usage low and tool selection accurate, while exposing **83 shared operations** across both Staged CLI and Live GUI modes (plus built-in MCP workflow `instructions`).
+Tools are intentionally grouped by domain using an `action` parameter to keep LLM token usage low and tool selection accurate, while exposing **90 shared operations** across both Staged CLI and Live GUI modes (plus built-in MCP workflow `instructions` and a bundled `pixel-art-animation` agent skill).
 
 | Category | Tools | What They Do |
 | :--- | :--- | :--- |
 | **Live Bridge & Status** | `aseprite_live`, `aseprite_status` | Switch mode (`auto`/`live`/`staged`), check connection & latency (`ping`), list/open/activate/save/close open tabs in Aseprite GUI |
-| **Safety, Undo & Batch** | `commit_changes`, `discard_changes`, `undo_redo`, `manage_backups`, `batch_ops` | Atomic multi-op batches, staged commit with conflict check (or live save with backup), undo/redo (snapshot journal or native `Ctrl+Z`), pre-save backup listing & rollback |
-| **Sprite & Inspection** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Create sprites with presets, full metadata inspection, inline PNG previews (zoom, **`region` crop**, grid, onion skin, single layer), ASCII pixel readout, resize/crop/expand/flip/rotate/color-mode |
+| **Safety, Undo & Batch** | `commit_changes`, `discard_changes`, `undo_redo`, `manage_backups`, `batch_ops` | Atomic multi-op batches (with optional `timeoutMs`), staged commit with conflict check (or live save with backup), undo/redo (snapshot journal or native `Ctrl+Z`), pre-save backup listing & rollback |
+| **Sprite & Inspection** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Create sprites with presets, full metadata inspection, inline PNG previews (zoom, **`tag`**, **`region: "auto"`** or exact crop, grid, **`onion` + `onionNext`**, single layer), ASCII pixel readout, resize/crop/expand/flip/rotate/color-mode |
 | **Layers & Cels** | `manage_layer`, `manage_cel` | Add layers/groups, rename, opacity, blend mode, visibility, lock, reorder, duplicate, merge down, flatten, clear/move/copy cels |
-| **Animation** | `manage_frames`, `manage_tags`, `animate_cels` | Frame add/delete/durations, animation tags, plus **propagate cels, duplicate/reverse frame ranges, batch offset, eased position/opacity tweening, sinusoidal/triangle oscillate, ensure missing cels** |
+| **Animation** | `manage_frames`, `manage_tags`, `animate_cels` | Frame add/delete/durations, animation tags, plus **propagate cels, duplicate/reverse ranges, batch offset, eased position/opacity/`tween_rotation` around pivot, `squash_stretch`, travelling `wave_deform` (tails/capes/wings), `smear_trail`, oscillate, ensure missing cels** |
 | **Drawing & Text** | `draw_pattern`, `draw_pixels`, `draw_shapes`, `draw_text`, `fill_area`, `replace_color`, `add_outline`, `edit_region` | ASCII grids, exact pixels, line/rect/ellipse/**filled polygon/isometric 3D box**, **built-in 5×7 pixel bitmap text** (with shadow/outline & measure), flood fill, color swap, outlines, **move/copy/erase region & erase color** |
-| **Effects & Shading** | `apply_effect` | **HSL adjustment, brightness/contrast, invert, ordered Bayer dithering (`checker`, `2x2`, `4x4`, `8x8`) gradients & patterns, smooth/banded gradients (`maskToSolid`), and 3×3 convolution filters** |
+| **Effects & Shading** | `apply_effect` | **HSL adjustment, brightness/contrast, invert, ordered Bayer dithering (`checker`, `2x2`, `4x4`, `8x8`), smooth/banded gradients (`maskToSolid`), 3×3 convolution, `hit_flash` whiteout/tint, and fast 1-pass multi-layer `silhouette_aura` glow** |
 | **Palettes** | `manage_palette` | Inspect/edit palettes, retro presets (`pico-8`, `gameboy`, `sweetie-16`, `db16`, `db32`, `endesga-32`, `grayscale-8`), **hue-shifted `generate_ramp`, `extract` from pixels, and `quantize` with optional Bayer dithering** |
 | **Visual Analysis & QA** | `analyze_sprite` | **`compare_frames` diff, per-frame `get_bounds`, `lint` (lone stray pixels, detached islands, empty cels), `color_stats` (histogram + near-duplicate drift), `audit_animation`** |
 | **Slices & Tilemaps** | `manage_slices`, `manage_tilemap` | Named slices with **9-patch `center` & `pivot`**, plus **tilemap layers, tileset slot creation, tile drawing, grid placement with `flipX`/`flipY`/`flipD`, tile queries** |
-| **Export & Import** | `export_asset`, `import_asset` | Export PNG, GIF (full/tag), spritesheet (PNG+JSON), **separate per-layer PNGs (`format='layers'`)**; **import external images (PNG/GIF/BMP) or copy layers across `.aseprite` files** |
-| **Custom Scripting** | `run_lua` | Run custom Aseprite Lua scripts safely inside a staged snapshot or live `app.transaction` |
+| **Export & Import** | `export_asset`, `import_asset` | Export PNG, GIF (full/tag), spritesheet (PNG+JSON), separate per-layer PNGs (`format='layers'`), **1-call batch engine pack (`format='pack'`: master sheet + JSON + all per-tag PNG strips & scaled GIFs)**; **import external images or copy layers across `.aseprite` files** |
+| **Custom Scripting** | `run_lua` | Run custom Aseprite Lua scripts safely inside a staged snapshot or live `app.transaction` (with built-in `ops.fillPoly`, `ops.drawCapsule`, `ops.silhouetteMask`, `ops.outlineMask`, and optional `timeoutMs`) |
 
 ### Special Live Mode Targets (`file` parameter)
 When Live Bridge is connected, every tool accepts:
@@ -160,7 +160,13 @@ npm run test:live
 # Stage 3 E2E test suite (Effects, dithering, ramps, text, tweening, analysis, slices, tilemaps, import)
 npm run test:stage3
 
-# Run all 3 suites
+# Stage 4 E2E test suite (Organic motion, hit_flash, silhouette_aura, tag/auto preview, batch pack export)
+npm run test:stage4
+
+# Install bundled pixel-art-animation agent skill globally (~/.gemini/config/skills/)
+npm run install:skill
+
+# Run all 4 suites
 npm run test:all
 ```
 

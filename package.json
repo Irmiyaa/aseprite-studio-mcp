@@ -1,6 +1,6 @@
 {
   "name": "aseprite-studio-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Dual-mode (Staged CLI + Live Bridge) Model Context Protocol server for Aseprite with journaling, undo/redo, conflict detection, and backups.",
   "type": "module",
   "main": "dist/index.js",
@@ -13,10 +13,12 @@
     "dev": "tsc && node dist/index.js",
     "pack:extension": "node scripts/install-extension.mjs --pack",
     "install:extension": "node scripts/install-extension.mjs",
+    "install:skill": "node scripts/install-skill.mjs",
     "test:e2e": "tsc && node scripts/test-e2e.mjs",
     "test:live": "tsc && node scripts/test-live.mjs",
     "test:stage3": "tsc && node scripts/test-stage3.mjs",
-    "test:all": "tsc && node scripts/test-e2e.mjs && node scripts/test-live.mjs && node scripts/test-stage3.mjs"
+    "test:stage4": "tsc && node scripts/test-stage4.mjs",
+    "test:all": "tsc && node scripts/test-e2e.mjs && node scripts/test-live.mjs && node scripts/test-stage3.mjs && node scripts/test-stage4.mjs"
   },
   "keywords": [
     "aseprite",

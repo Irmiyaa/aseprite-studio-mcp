@@ -22,20 +22,25 @@ const PreviewRegionSchema = z.object({
   height: z.number().int().min(1),
 });
 
+const PreviewRegionOrAutoSchema = z.union([z.literal("auto"), PreviewRegionSchema]);
+
 const PreviewOptSchema = z
   .union([
     z.boolean(),
     z.object({
       frame: z.number().int().min(1).optional(),
       frames: FrameSpec.optional(),
+      tag: z.string().optional().describe("Optional animation tag name to preview directly."),
       scale: z.number().int().min(1).max(64).optional(),
       background: z.string().optional(),
       grid: z.boolean().optional(),
       layer: z.string().optional(),
       onion: z.boolean().optional(),
+      onionNext: z.boolean().optional().describe("Overlay next frame silhouette in translucent green."),
       columns: z.number().int().min(1).optional(),
       maxSize: z.number().int().min(32).max(2048).optional(),
-      region: PreviewRegionSchema.optional().describe("Optional crop region { x, y, width, height } to zoom into a detail."),
+      region: PreviewRegionOrAutoSchema.optional().describe("Optional crop region { x, y, width, height } or 'auto' to crop to non-transparent bounds."),
+      regionPadding: z.number().int().min(0).max(64).optional().describe("Padding in px when region='auto' (default 2)."),
     }),
   ])
   .optional()
@@ -83,7 +88,7 @@ async function sanitizeExportArgs(op: string, args: Record<string, unknown>): Pr
       await fs.mkdir(path.dirname(absData), { recursive: true });
       next.data = toLuaPath(absData);
     }
-  } else if (op === "export_layers") {
+  } else if (op === "export_layers" || op === "export_pack") {
     if (typeof next.output === "string") {
       const absDir = resolveUserPath(next.output);
       await fs.mkdir(absDir, { recursive: true });
@@ -256,10 +261,11 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
           .min(1)
           .describe("Ordered list of operations to run atomically."),
         autoCommit: z.boolean().optional().describe("Commit immediately to disk after succeeding."),
+        timeoutMs: z.number().int().min(1000).max(300000).optional().describe("Optional execution timeout override in ms (useful for heavy multi-frame batches)."),
         preview: PreviewOptSchema,
       },
     },
-    async ({ file, label, ops, autoCommit, preview }) =>
+    async ({ file, label, ops, autoCommit, timeoutMs, preview }) =>
       wrap(async () => {
         const prepared: Op[] = [];
         for (const step of ops) {
@@ -272,6 +278,7 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         const res = await backend.mutate(file, prepared, {
           label: summary,
           autoCommit,
+          timeoutMs,
           preview: preview as boolean | PreviewOptions | undefined,
         });
         return okExec(res);
@@ -337,16 +344,19 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
         "Render a crisp nearest-neighbor PNG preview of one or more frames directly as an image in the response (supports pixel grid, onion skin, single layer, and staged vs disk comparison).",
       inputSchema: {
         file: z.string().describe("Sprite file path."),
-        frame: z.number().int().min(1).optional().describe("Single frame to render (default 1 when frames omitted)."),
+        frame: z.number().int().min(1).optional().describe("Single frame to render (default 1 when frames/tag omitted)."),
         frames: FrameSpec.optional().describe("Multiple frames: 'all', 'auto' (all if <=8 else 1), '1-4', or [1,2,3]."),
+        tag: z.string().optional().describe("Optional animation tag name to preview all frames of that tag directly."),
         scale: z.number().int().min(1).max(64).optional().describe("Integer zoom factor (auto-fitted if omitted)."),
         background: z.string().optional().describe("'checker' (default), 'transparent', or hex color like '#222222'."),
         grid: z.boolean().optional().describe("Draw pixel grid overlay when scale >= 4."),
         layer: z.string().optional().describe("Render only a single layer or group (name or Group/Layer path)."),
         onion: z.boolean().optional().describe("Overlay previous frame silhouette in translucent red."),
+        onionNext: z.boolean().optional().describe("Overlay next frame silhouette in translucent green."),
         columns: z.number().int().min(1).optional().describe("Grid columns when rendering multiple frames."),
         maxSize: z.number().int().min(32).max(2048).optional().describe("Target auto-scale max dimension in px (default 512)."),
-        region: PreviewRegionSchema.optional().describe("Optional crop region { x, y, width, height } to zoom into a detail."),
+        region: PreviewRegionOrAutoSchema.optional().describe("Optional crop region { x, y, width, height } or 'auto' to auto-crop to content bounds."),
+        regionPadding: z.number().int().min(0).max(64).optional().describe("Padding in px when region='auto' (default 2)."),
         source: SourceEnum.optional().describe("'auto' (default), 'live', 'staged', or 'disk'."),
       },
     },
@@ -846,40 +856,53 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
     "export_asset",
     {
       description:
-        "Export a sprite to PNG frame(s), animated GIF, Sprite Sheet (PNG + optional JSON data), or separate per-layer PNGs (format='layers').",
+        "Export a sprite to PNG frame(s), animated GIF, Sprite Sheet (PNG + optional JSON data), separate per-layer PNGs (format='layers'), or a complete engine-ready batch pack of master sheet + JSON + all per-tag PNG strips & scaled GIFs in one call (format='pack').",
       inputSchema: {
         file: z.string().describe("Source .aseprite path or '@active' in Live mode."),
-        format: z.enum(["png", "gif", "spritesheet", "layers"]),
-        output: z.string().describe("Destination file path (.png/.gif) or directory path (for format='layers')."),
+        format: z.enum(["png", "gif", "spritesheet", "layers", "pack"]),
+        output: z.string().describe("Destination file path (.png/.gif) or directory path (for format='layers' or 'pack')."),
         scale: z.number().int().min(1).max(32).optional().describe("Integer nearest-neighbor scale factor (default 1)."),
         frame: FrameSpec.optional().describe("For png/layers: frame number, 'all', '1-4', or list."),
         layer: z.string().optional().describe("For png: export only this layer/group."),
-        prefix: z.string().optional().describe("For layers: optional filename prefix."),
+        prefix: z.string().optional().describe("For layers/pack: optional filename prefix."),
         includeHidden: z.boolean().optional().describe("For layers: also export hidden layers (default false)."),
         tag: z.string().optional().describe("For gif/spritesheet: export only this animation tag."),
-        type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).optional().describe("For spritesheet layout (default horizontal)."),
+        tags: z.array(z.string()).min(1).optional().describe("For pack: optional subset of tag names to export (defaults to all tags)."),
+        type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).optional().describe("For spritesheet/pack master layout (default horizontal for spritesheet, rows for pack)."),
+        sheetType: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).optional().describe("For pack: alias for master sheet layout (default rows)."),
         data: z.string().optional().describe("For spritesheet: optional JSON metadata output path."),
-        dataFormat: z.enum(["hash", "array"]).optional().describe("For spritesheet JSON format (default hash)."),
-        columns: z.number().int().min(1).optional().describe("For spritesheet."),
-        rows: z.number().int().min(1).optional().describe("For spritesheet."),
-        padding: z.number().int().min(0).optional().describe("For spritesheet shape padding."),
-        borderPadding: z.number().int().min(0).optional().describe("For spritesheet border padding."),
-        trim: z.boolean().optional().describe("For spritesheet: trim transparent borders."),
+        dataFormat: z.enum(["hash", "array"]).optional().describe("For spritesheet/pack JSON format (default hash for spritesheet, array for pack)."),
+        columns: z.number().int().min(1).optional().describe("For spritesheet/pack."),
+        rows: z.number().int().min(1).optional().describe("For spritesheet/pack."),
+        padding: z.number().int().min(0).optional().describe("For spritesheet/pack shape padding."),
+        borderPadding: z.number().int().min(0).optional().describe("For spritesheet/pack border padding."),
+        trim: z.boolean().optional().describe("For spritesheet/pack: trim transparent borders."),
         splitLayers: z.boolean().optional().describe("For spritesheet: split layers into separate cells."),
+        includeMaster: z.boolean().optional().describe("For pack: export master spritesheet + JSON (default true)."),
+        includeStrips: z.boolean().optional().describe("For pack: export per-tag 1x horizontal PNG strips (default true)."),
+        includeGifs: z.boolean().optional().describe("For pack: export per-tag scaled animated GIFs (default true)."),
+        masterScale: z.number().int().min(1).max(16).optional().describe("For pack: scale factor for master spritesheet (default 1)."),
+        stripScale: z.number().int().min(1).max(16).optional().describe("For pack: scale factor for per-tag PNG strips (default 1)."),
+        gifScale: z.number().int().min(1).max(16).optional().describe("For pack: scale factor for per-tag animated GIFs (default 3)."),
+        timeoutMs: z.number().int().min(1000).max(300000).optional().describe("Optional execution timeout override in ms (defaults to 120000 for format='pack')."),
         source: SourceEnum.optional().describe("'auto' (default), 'live', 'staged', or 'disk'."),
       },
     },
-    async ({ file, format, source, ...rawArgs }) =>
+    async ({ file, format, source, timeoutMs, ...rawArgs }) =>
       wrap(async () => {
         const opMap: Record<string, string> = {
           png: "export_png",
           gif: "export_gif",
           spritesheet: "export_spritesheet",
           layers: "export_layers",
+          pack: "export_pack",
         };
         const op = opMap[format];
         const args = await sanitizeExportArgs(op, rawArgs);
-        return okExec(await backend.read(file, [{ op, args }], source as ReadSource | undefined));
+        const effectiveTimeout = timeoutMs ?? (format === "pack" ? 120_000 : undefined);
+        return okExec(
+          await backend.read(file, [{ op, args }], source as ReadSource | undefined, { timeoutMs: effectiveTimeout }),
+        );
       }),
   );
 
@@ -891,20 +914,22 @@ export function registerTools(server: McpServer, backend: HybridBackend): void {
     "run_lua",
     {
       description:
-        "Execute custom Aseprite Lua code against a sprite inside a staged snapshot or live app.transaction (safe & undoable). Globals `sprite`, `ops`, and `args` are available; return any JSON-serializable value.",
+        "Execute custom Aseprite Lua code against a sprite inside a staged snapshot or live app.transaction (safe & undoable). Globals `sprite`, `ops` (including ops.fillPoly, ops.drawCapsule, ops.silhouetteMask, ops.outlineMask), and `args` are available; return any JSON-serializable value.",
       inputSchema: {
         file: z.string(),
         code: z.string().describe("Lua code to run against `sprite`."),
         params: z.record(z.string(), z.unknown()).optional().describe("Optional table exposed as `args` in Lua."),
         label: z.string().optional().describe("Journal label for this script."),
+        timeoutMs: z.number().int().min(1000).max(300000).optional().describe("Optional execution timeout override in ms (default 30000 in Live mode; increase for heavy procedural animation batches)."),
         preview: PreviewOptSchema,
       },
     },
-    async ({ file, code, params, label, preview }) =>
+    async ({ file, code, params, label, timeoutMs, preview }) =>
       wrap(async () =>
         okExec(
           await backend.mutate(file, [{ op: "run_lua", args: { code, params } }], {
             label: label || "run_lua",
+            timeoutMs,
             preview: preview as boolean | PreviewOptions | undefined,
           }),
         ),

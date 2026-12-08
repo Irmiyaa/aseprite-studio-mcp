@@ -124,7 +124,7 @@ export class HybridBackend implements AsepriteBackend {
   async mutate(
     filePath: string,
     ops: Op[],
-    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions },
+    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions; timeoutMs?: number },
   ): Promise<ExecResult> {
     const target = await this.pickTargetBackend(filePath);
     return target === "live"
@@ -132,11 +132,11 @@ export class HybridBackend implements AsepriteBackend {
       : this.staged.mutate(filePath, ops, opts);
   }
 
-  async read(filePath: string, ops: Op[], source: ReadSource = "auto"): Promise<ExecResult> {
+  async read(filePath: string, ops: Op[], source: ReadSource = "auto", opts?: { timeoutMs?: number }): Promise<ExecResult> {
     const target = await this.pickTargetBackend(filePath, source);
     return target === "live"
-      ? this.live.read(filePath, ops, source)
-      : this.staged.read(filePath, ops, source);
+      ? this.live.read(filePath, ops, source, opts)
+      : this.staged.read(filePath, ops, source, opts);
   }
 
   async renderPreview(

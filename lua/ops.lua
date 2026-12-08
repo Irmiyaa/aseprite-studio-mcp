@@ -505,16 +505,43 @@ end
 -- Builds a scaled, background-filled preview image with optional pixel grid.
 function M.previewImage(sprite, frames, opts)
   opts = opts or {}
+  local count = #frames
+  if count == 0 then fail("at least one frame is required for render_preview") end
+  local onlyLayer = opts.layer and M.findLayer(sprite, opts.layer) or nil
+
   local rx, ry, W, H = 0, 0, sprite.width, sprite.height
-  if type(opts.region) == "table" then
+  if opts.region == "auto" or (type(opts.region) == "table" and opts.region.auto) then
+    local pad = (type(opts.region) == "table" and opts.region.padding) or opts.regionPadding or 2
+    pad = clamp(math.floor(tonumber(pad) or 2), 0, 64)
+    local minX, minY, maxX, maxY = sprite.width, sprite.height, -1, -1
+    for _, f in ipairs(frames) do
+      local img = M.renderRGB(sprite, f, onlyLayer)
+      for y = 0, img.height - 1 do
+        for x = 0, img.width - 1 do
+          if pc.rgbaA(img:getPixel(x, y)) > 0 then
+            if x < minX then minX = x end
+            if y < minY then minY = y end
+            if x > maxX then maxX = x end
+            if y > maxY then maxY = y end
+          end
+        end
+      end
+    end
+    if maxX >= minX and maxY >= minY then
+      rx = math.max(0, minX - pad)
+      ry = math.max(0, minY - pad)
+      local x2 = math.min(sprite.width - 1, maxX + pad)
+      local y2 = math.min(sprite.height - 1, maxY + pad)
+      W = math.max(1, x2 - rx + 1)
+      H = math.max(1, y2 - ry + 1)
+    end
+  elseif type(opts.region) == "table" then
     rx = int(opts.region.x, "region.x", 0)
     ry = int(opts.region.y, "region.y", 0)
     W = int(opts.region.width, "region.width", sprite.width - rx)
     H = int(opts.region.height, "region.height", sprite.height - ry)
     if W < 1 or H < 1 then fail("preview region width and height must be positive (got %dx%d)", W, H) end
   end
-  local count = #frames
-  if count == 0 then fail("at least one frame is required for render_preview") end
   local cols = count
   if opts.columns and opts.columns > 0 then cols = math.min(count, opts.columns) end
   local rows = math.ceil(count / cols)
@@ -535,9 +562,9 @@ function M.previewImage(sprite, frames, opts)
     if scale >= 4 then cell = scale * 2 end
     local c1, c2 = pc.rgba(204, 204, 204, 255), pc.rgba(255, 255, 255, 255)
     for y = 0, outH - 1 do
-      local ry = math.floor(y / cell)
+      local cy = math.floor(y / cell)
       for x = 0, outW - 1 do
-        out:drawPixel(x, y, ((math.floor(x / cell) + ry) % 2 == 0) and c1 or c2)
+        out:drawPixel(x, y, ((math.floor(x / cell) + cy) % 2 == 0) and c1 or c2)
       end
     end
   elseif bg == "transparent" then
@@ -547,32 +574,36 @@ function M.previewImage(sprite, frames, opts)
     out:clear(pc.rgba(c.r or 0, c.g or 0, c.b or 0, 255))
   end
 
-  local onlyLayer = opts.layer and M.findLayer(sprite, opts.layer) or nil
+  local function cropToRegion(srcImg)
+    if rx == 0 and ry == 0 and W == sprite.width and H == sprite.height then return srcImg end
+    local cropped = Image(W, H, ColorMode.RGB)
+    cropped:clear(0)
+    cropped:putImage(srcImg, Point(-rx, -ry))
+    return cropped
+  end
+
   for i, f in ipairs(frames) do
     local col = (i - 1) % cols
     local row = math.floor((i - 1) / cols)
     local ox = col * (W * scale + gap)
     local oy = row * (H * scale + gap)
-    local fullImg = M.renderRGB(sprite, f, onlyLayer)
-    local frameImg = fullImg
-    if rx ~= 0 or ry ~= 0 or W ~= sprite.width or H ~= sprite.height then
-      frameImg = Image(W, H, ColorMode.RGB)
-      frameImg:clear(0)
-      frameImg:putImage(fullImg, Point(-rx, -ry))
-    end
+    local frameImg = cropToRegion(M.renderRGB(sprite, f, onlyLayer))
     if opts.onion and f > 1 then
-      local prevFull = M.renderRGB(sprite, f - 1, onlyLayer)
-      local prev = prevFull
-      if rx ~= 0 or ry ~= 0 or W ~= sprite.width or H ~= sprite.height then
-        prev = Image(W, H, ColorMode.RGB)
-        prev:clear(0)
-        prev:putImage(prevFull, Point(-rx, -ry))
-      end
+      local prev = cropToRegion(M.renderRGB(sprite, f - 1, onlyLayer))
       for y = 0, H - 1 do
         for x = 0, W - 1 do
-          local v = prev:getPixel(x, y)
-          if pc.rgbaA(v) > 0 and pc.rgbaA(frameImg:getPixel(x, y)) == 0 then
+          if pc.rgbaA(prev:getPixel(x, y)) > 0 and pc.rgbaA(frameImg:getPixel(x, y)) == 0 then
             frameImg:drawPixel(x, y, pc.rgba(255, 60, 60, 80))
+          end
+        end
+      end
+    end
+    if opts.onionNext and f < #sprite.frames then
+      local nxt = cropToRegion(M.renderRGB(sprite, f + 1, onlyLayer))
+      for y = 0, H - 1 do
+        for x = 0, W - 1 do
+          if pc.rgbaA(nxt:getPixel(x, y)) > 0 and pc.rgbaA(frameImg:getPixel(x, y)) == 0 then
+            frameImg:drawPixel(x, y, pc.rgba(40, 210, 120, 80))
           end
         end
       end
@@ -768,15 +799,22 @@ end)
 def("render_preview", false, function(sprite, args)
   if not args.output then fail("render_preview needs an output path") end
   local frames
-  if args.frames == "auto" then
+  if args.tag then
+    local tg = M.findTag(sprite, args.tag)
+    frames = {}
+    for f = tg.fromFrame.frameNumber, tg.toFrame.frameNumber do
+      frames[#frames + 1] = f
+    end
+  elseif args.frames == "auto" then
     frames = (#sprite.frames <= 8) and M.frameList(sprite, "all") or { 1 }
   elseif args.frames ~= nil then frames = M.frameList(sprite, args.frames)
   else frames = { M.frameNumber(sprite, args.frame) } end
   if #frames > 64 then fail("too many frames to preview at once (max 64)") end
   local img, scale = M.previewImage(sprite, frames, {
     scale = args.scale, background = args.background, grid = args.grid,
-    layer = args.layer, onion = args.onion, columns = args.columns, maxSize = args.maxSize,
-    region = args.region,
+    layer = args.layer, onion = args.onion, onionNext = args.onionNext,
+    columns = args.columns, maxSize = args.maxSize,
+    region = args.region, regionPadding = args.regionPadding,
   })
   img:saveAs(args.output)
   return { output = args.output, scale = scale, width = img.width, height = img.height, frames = frames }
@@ -1563,6 +1601,184 @@ def("run_lua", true, function(sprite, args)
   if type(r) == "userdata" then r = tostring(r) end
   return { result = r }
 end)
+
+-- ---------------------------------------------------------------------------
+-- Fast procedural geometry & silhouette helpers (available to ops_pro & run_lua)
+-- ---------------------------------------------------------------------------
+
+-- Scanline-filled polygon: accepts points as { {x, y}, ... } or { {x=..., y=...}, ... }.
+function M.fillPoly(img, pts, color)
+  local n = #pts
+  if n < 3 then return end
+  local xs, ys = {}, {}
+  local minY, maxY = img.height, -1
+  for i = 1, n do
+    local p = pts[i]
+    local px = tonumber(p.x or p[1]) or 0
+    local py = tonumber(p.y or p[2]) or 0
+    xs[i], ys[i] = px, py
+    local iy = math.floor(py)
+    if iy < minY then minY = iy end
+    if iy > maxY then maxY = math.ceil(py) end
+  end
+  minY = clamp(minY, 0, img.height - 1)
+  maxY = clamp(maxY, 0, img.height - 1)
+  for y = minY, maxY do
+    local sy = y + 0.5
+    local nodes = {}
+    local j = n
+    for i = 1, n do
+      local yi, yj = ys[i], ys[j]
+      if (yi < sy and yj >= sy) or (yj < sy and yi >= sy) then
+        nodes[#nodes + 1] = xs[i] + (sy - yi) / (yj - yi) * (xs[j] - xs[i])
+      end
+      j = i
+    end
+    table.sort(nodes)
+    for k = 1, #nodes - 1, 2 do
+      local x1 = clamp(math.floor(nodes[k] + 0.5), 0, img.width - 1)
+      local x2 = clamp(math.floor(nodes[k + 1] + 0.5), 0, img.width - 1)
+      for x = x1, x2 do img:drawPixel(x, y, color) end
+    end
+  end
+end
+
+-- Tapered capsule / articulated limb segment between (x0,y0,r0) and (x1,y1,r1).
+function M.drawCapsule(img, x0, y0, x1, y1, r0, r1, color)
+  r0 = math.max(0.5, tonumber(r0) or 1)
+  r1 = math.max(0.5, tonumber(r1) or r0)
+  local dx, dy = x1 - x0, y1 - y0
+  local len2 = dx * dx + dy * dy
+  local maxR = math.max(r0, r1)
+  local minX = clamp(math.floor(math.min(x0, x1) - maxR - 1), 0, img.width - 1)
+  local maxX = clamp(math.ceil(math.max(x0, x1) + maxR + 1), 0, img.width - 1)
+  local minY = clamp(math.floor(math.min(y0, y1) - maxR - 1), 0, img.height - 1)
+  local maxY = clamp(math.ceil(math.max(y0, y1) + maxR + 1), 0, img.height - 1)
+  for y = minY, maxY do
+    for x = minX, maxX do
+      local t = 0
+      if len2 > 1e-6 then
+        t = clamp(((x - x0) * dx + (y - y0) * dy) / len2, 0, 1)
+      end
+      local px, py = x0 + t * dx, y0 + t * dy
+      local r = r0 + (r1 - r0) * t
+      local ddx, ddy = x - px, y - py
+      if ddx * ddx + ddy * ddy <= r * r then
+        img:drawPixel(x, y, color)
+      end
+    end
+  end
+end
+
+-- Fast 1-pass boolean silhouette lookup table across one or more layers at a frame.
+-- Returns mask (1-based table where mask[y * W + x] = true), W, H, bounds {minX,minY,maxX,maxY}.
+function M.silhouetteMask(sprite, frame, layerSpecs, excludeLayer)
+  local W, H = sprite.width, sprite.height
+  local mask = {}
+  local minX, minY, maxX, maxY = W, H, -1, -1
+  local layers = {}
+  if type(layerSpecs) == "table" and #layerSpecs > 0 then
+    for _, name in ipairs(layerSpecs) do
+      local l = M.findLayer(sprite, name)
+      if l.isGroup then
+        for _, child in ipairs(imageLayers(l)) do
+          if child ~= excludeLayer then layers[#layers + 1] = child end
+        end
+      elseif l ~= excludeLayer then
+        layers[#layers + 1] = l
+      end
+    end
+  elseif type(layerSpecs) == "string" and layerSpecs ~= "*" then
+    local l = M.findLayer(sprite, layerSpecs)
+    if l.isGroup then
+      for _, child in ipairs(imageLayers(l)) do
+        if child ~= excludeLayer then layers[#layers + 1] = child end
+      end
+    elseif l ~= excludeLayer then
+      layers[#layers + 1] = l
+    end
+  else
+    for _, l in ipairs(imageLayers(sprite)) do
+      if l.isVisible and l ~= excludeLayer then layers[#layers + 1] = l end
+    end
+  end
+
+  local isIdx = (sprite.colorMode == ColorMode.INDEXED)
+  local transp = sprite.transparentColor
+  for _, l in ipairs(layers) do
+    local c = l:cel(frame)
+    if c then
+      local cimg = c.image
+      local ox, oy = c.position.x, c.position.y
+      local cw, ch = cimg.width, cimg.height
+      for cy = 0, ch - 1 do
+        local sy = oy + cy
+        if sy >= 0 and sy < H then
+          local rowBase = sy * W
+          for cx = 0, cw - 1 do
+            local sx = ox + cx
+            if sx >= 0 and sx < W then
+              local v = cimg:getPixel(cx, cy)
+              local solid
+              if isIdx then
+                solid = (v ~= transp)
+              elseif sprite.colorMode == ColorMode.GRAY then
+                solid = (pc.grayaA(v) > 0)
+              else
+                solid = (pc.rgbaA(v) > 0)
+              end
+              if solid then
+                mask[rowBase + sx] = true
+                if sx < minX then minX = sx end
+                if sy < minY then minY = sy end
+                if sx > maxX then maxX = sx end
+                if sy > maxY then maxY = sy end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return mask, W, H, { minX = minX, minY = minY, maxX = maxX, maxY = maxY, empty = (maxX < minX) }
+end
+
+-- Fast silhouette outline/glow expansion from a boolean mask onto an Image.
+function M.outlineMask(img, mask, W, H, color, radius, connectivity, bounds)
+  radius = clamp(math.floor(tonumber(radius) or 1), 1, 8)
+  local is4 = (connectivity == 4)
+  local x0 = bounds and not bounds.empty and clamp(bounds.minX - radius, 0, W - 1) or 0
+  local x1 = bounds and not bounds.empty and clamp(bounds.maxX + radius, 0, W - 1) or (W - 1)
+  local y0 = bounds and not bounds.empty and clamp(bounds.minY - radius, 0, H - 1) or 0
+  local y1 = bounds and not bounds.empty and clamp(bounds.maxY + radius, 0, H - 1) or (H - 1)
+  local offsets = {}
+  local r2 = radius * radius
+  for dy = -radius, radius do
+    for dx = -radius, radius do
+      if dx ~= 0 or dy ~= 0 then
+        local ok = is4 and ((math.abs(dx) + math.abs(dy)) <= radius) or ((dx * dx + dy * dy) <= r2 + 0.25)
+        if ok then offsets[#offsets + 1] = { dx, dy } end
+      end
+    end
+  end
+  local drawn = 0
+  for y = y0, y1 do
+    local rowBase = y * W
+    for x = x0, x1 do
+      if not mask[rowBase + x] then
+        for i = 1, #offsets do
+          local nx, ny = x + offsets[i][1], y + offsets[i][2]
+          if nx >= 0 and nx < W and ny >= 0 and ny < H and mask[ny * W + nx] then
+            img:drawPixel(x, y, color)
+            drawn = drawn + 1
+            break
+          end
+        end
+      end
+    end
+  end
+  return drawn
+end
 
 M.checkDrawable = checkDrawable
 M.imageLayers = imageLayers

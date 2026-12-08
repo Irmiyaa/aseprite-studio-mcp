@@ -17,14 +17,17 @@ export interface PreviewRegion {
 export interface PreviewOptions {
   frame?: number;
   frames?: string | number | number[];
+  tag?: string;
   scale?: number;
   background?: string;
   grid?: boolean;
   layer?: string;
   onion?: boolean;
+  onionNext?: boolean;
   columns?: number;
   maxSize?: number;
-  region?: PreviewRegion;
+  region?: PreviewRegion | "auto";
+  regionPadding?: number;
   source?: ReadSource;
 }
 
@@ -77,9 +80,9 @@ export interface AsepriteBackend {
   mutate(
     filePath: string,
     ops: Op[],
-    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions },
+    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions; timeoutMs?: number },
   ): Promise<ExecResult>;
-  read(filePath: string, ops: Op[], source?: ReadSource): Promise<ExecResult>;
+  read(filePath: string, ops: Op[], source?: ReadSource, opts?: { timeoutMs?: number }): Promise<ExecResult>;
   renderPreview(
     filePath: string,
     opts?: PreviewOptions,
@@ -99,15 +102,18 @@ export function previewOpArgs(outPath: string, opts?: boolean | PreviewOptions):
   return {
     output: toLuaPath(outPath),
     frame: o.frame,
-    frames: o.frames ?? (o.frame == null ? "auto" : undefined),
+    frames: o.tag ? undefined : (o.frames ?? (o.frame == null ? "auto" : undefined)),
+    tag: o.tag,
     scale: o.scale,
     background: o.background,
     grid: o.grid,
     layer: o.layer,
     onion: o.onion,
+    onionNext: o.onionNext,
     columns: o.columns,
     maxSize: o.maxSize,
     region: o.region,
+    regionPadding: o.regionPadding,
   };
 }
 
@@ -210,7 +216,7 @@ export class StagedBackend implements AsepriteBackend {
   async mutate(
     filePath: string,
     ops: Op[],
-    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions },
+    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions; timeoutMs?: number },
   ): Promise<ExecResult> {
     const absPath = resolveUserPath(filePath);
     if (ops.length === 0) throw new Error("At least one operation is required.");
@@ -227,7 +233,7 @@ export class StagedBackend implements AsepriteBackend {
       }
 
       try {
-        const res = await runBatch({ file: working, ops: fullOps, save: true, savePath: nextAse });
+        const res = await runBatch({ file: working, ops: fullOps, save: true, savePath: nextAse, timeoutMs: opts.timeoutMs });
         if (!res.ok) throw new Error(res.error || "Aseprite operation failed");
 
         const allResults = res.results ?? [];
@@ -285,11 +291,11 @@ export class StagedBackend implements AsepriteBackend {
     });
   }
 
-  async read(filePath: string, ops: Op[], source: ReadSource = "auto"): Promise<ExecResult> {
+  async read(filePath: string, ops: Op[], source: ReadSource = "auto", opts?: { timeoutMs?: number }): Promise<ExecResult> {
     const absPath = resolveUserPath(filePath);
     return exclusive(async () => {
       const { inputPath, resolvedSource } = await this.resolveInputFile(absPath, source);
-      const res = await runBatch({ file: inputPath, ops, save: false });
+      const res = await runBatch({ file: inputPath, ops, save: false, timeoutMs: opts?.timeoutMs });
       if (!res.ok) throw new Error(res.error || "Aseprite read operation failed");
       return {
         file: absPath,

@@ -15,6 +15,7 @@ export interface BatchRequest {
   ops: Op[];
   save: boolean;
   savePath?: string;
+  timeoutMs?: number;
 }
 
 export interface BatchResponse {
@@ -36,9 +37,12 @@ export async function runBatch(req: BatchRequest): Promise<BatchResponse> {
   const id = randomUUID();
   const reqPath = path.join(tmpDir, `${id}.req.json`);
   const resPath = path.join(tmpDir, `${id}.res.json`);
+  const effectiveTimeout = req.timeoutMs ?? config.timeoutMs;
   const payload: BatchRequest = {
-    ...req,
     file: req.file && toLuaPath(req.file),
+    create: req.create,
+    ops: req.ops,
+    save: req.save,
     savePath: req.savePath && toLuaPath(req.savePath),
   };
   await fs.writeFile(reqPath, JSON.stringify(payload), "utf8");
@@ -56,8 +60,8 @@ export async function runBatch(req: BatchRequest): Promise<BatchResponse> {
     const child = spawn(config.asepritePath, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     const timer = setTimeout(() => {
       child.kill();
-      reject(new Error(`Aseprite did not finish within ${config.timeoutMs} ms`));
-    }, config.timeoutMs);
+      reject(new Error(`Aseprite did not finish within ${effectiveTimeout} ms`));
+    }, effectiveTimeout);
     child.stdout.on("data", (d) => (output += d.toString()));
     child.stderr.on("data", (d) => (output += d.toString()));
     child.on("error", (err) => {

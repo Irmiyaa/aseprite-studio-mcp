@@ -91,24 +91,24 @@ Setelah tersambung, kamu bisa langsung menyuruh AI dengan bahasa biasa:
 
 ---
 
-## Daftar 33 MCP Tools (83 Operasi Lua)
+## Daftar 33 MCP Tools (90 Operasi Lua)
 
-Tool sengaja dikelompokkan berdasarkan domain dengan parameter `action` agar pemakaian token AI tetap hemat dan akurat, sambil menyediakan **83 operasi Lua bersama** untuk mode Staged CLI maupun Live GUI (dilengkapi `instructions` alur kerja pixel art bawaan server MCP).
+Tool sengaja dikelompokkan berdasarkan domain dengan parameter `action` agar pemakaian token AI tetap hemat dan akurat, sambil menyediakan **90 operasi Lua bersama** untuk mode Staged CLI maupun Live GUI (dilengkapi `instructions` alur kerja pixel art bawaan server MCP serta skill agent `pixel-art-animation` yang dibundel di `skills/`).
 
 | Kategori | Tools | Kemampuan |
 | :--- | :--- | :--- |
 | **Live Bridge & Status** | `aseprite_live`, `aseprite_status` | Ganti mode (`auto`/`live`/`staged`), cek koneksi & latency (`ping`), lihat/buka/aktifkan/simpan/tutup tab di Aseprite GUI |
-| **Keamanan, Undo & Batch** | `commit_changes`, `discard_changes`, `undo_redo`, `manage_backups`, `batch_ops` | Eksekusi multi-operasi atomik, commit dengan cek konflik disk (atau simpan live dengan backup), undo/redo (jurnal snapshot atau native `Ctrl+Z`), daftar & rollback backup |
-| **Sprite & Inspeksi** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Buat sprite baru, metadata lengkap, preview PNG inline (zoom, **crop `region`**, grid, onion skin, single layer), peta piksel ASCII, resize/crop/expand/flip/rotate/color-mode |
+| **Keamanan, Undo & Batch** | `commit_changes`, `discard_changes`, `undo_redo`, `manage_backups`, `batch_ops` | Eksekusi multi-operasi atomik (dengan `timeoutMs` opsional), commit dengan cek konflik disk (atau simpan live dengan backup), undo/redo (jurnal snapshot atau native `Ctrl+Z`), daftar & rollback backup |
+| **Sprite & Inspeksi** | `create_sprite`, `inspect_sprite`, `render_preview`, `get_pixels`, `transform_sprite` | Buat sprite baru, metadata lengkap, preview PNG inline (zoom, **`tag`**, **`region: "auto"`** atau crop manual, grid, **`onion` + `onionNext`**, single layer), peta piksel ASCII, resize/crop/expand/flip/rotate/color-mode |
 | **Layer & Cel** | `manage_layer`, `manage_cel` | Tambah layer/group, rename, opacity, blend mode, visibility, lock, urutkan, duplikat, merge down, flatten, clear/move/copy cel |
-| **Animasi** | `manage_frames`, `manage_tags`, `animate_cels` | Tambah/hapus frame, durasi ms, animation tags, plus **propagate cel, duplikat/balik rentang frame, offset batch, tween posisi/opacity dengan easing, osilasi idle (`sine`/`triangle`), ensure missing cels** |
+| **Animasi** | `manage_frames`, `manage_tags`, `animate_cels` | Tambah/hapus frame, durasi ms, animation tags, plus **propagate cel, duplikat/balik rentang frame, offset batch, tween posisi/opacity/`tween_rotation` berporos sendi, `squash_stretch`, `wave_deform` (ekor/jubah/sayap), `smear_trail`, osilasi idle, ensure missing cels** |
 | **Gambar & Teks** | `draw_pattern`, `draw_pixels`, `draw_shapes`, `draw_text`, `fill_area`, `replace_color`, `add_outline`, `edit_region` | Grid ASCII, piksel presisi, garis/kotak/elips/**poligon terisi/kotak isometrik 3D**, **font bitmap piksel 5×7 bawaan** (dengan shadow/outline & measure), flood fill, tukar warna, outline, **move/copy/erase region & erase color** |
-| **Efek & Shading** | `apply_effect` | **Atur HSL, brightness/contrast, invert, ordered Bayer dithering (`checker`, `2x2`, `4x4`, `8x8`) gradien & pola, gradien halus/berpita (`maskToSolid`), dan filter konvolusi 3×3** |
+| **Efek & Shading** | `apply_effect` | **Atur HSL, brightness/contrast, invert, ordered Bayer dithering (`checker`, `2x2`, `4x4`, `8x8`), gradien (`maskToSolid`), konvolusi 3×3, `hit_flash` impact, dan `silhouette_aura` glowing multi-layer 1-pass** |
 | **Palet** | `manage_palette` | Lihat/ubah palet, preset retro (`pico-8`, `gameboy`, `sweetie-16`, `db16`, `db32`, `endesga-32`, `grayscale-8`), **`generate_ramp` hue-shifting, `extract` warna dari piksel, dan `quantize` dengan dithering opsional** |
 | **Analisis Visual & QA** | `analyze_sprite` | **`compare_frames` diff, `get_bounds` per frame, `lint` (piksel nyasar, island terpisah, cel kosong), `color_stats` (histogram + deteksi warna hampir kembar), `audit_animation`** |
 | **Slices & Tilemaps** | `manage_slices`, `manage_tilemap` | Slice bernama dengan **9-patch `center` & `pivot`**, plus **layer tilemap, tileset, gambar tile, penempatan grid dengan `flipX`/`flipY`/`flipD`, baca tile** |
-| **Export & Import** | `export_asset`, `import_asset` | Export PNG, GIF (penuh/tag), spritesheet (PNG+JSON), **PNG terpisah per layer (`format='layers'`)**; **import gambar eksternal (PNG/GIF/BMP) atau salin layer dari file `.aseprite` lain** |
-| **Script Kustom** | `run_lua` | Jalankan script Lua Aseprite kustom secara aman dalam snapshot staged atau `app.transaction` di mode Live |
+| **Export & Import** | `export_asset`, `import_asset` | Export PNG, GIF (penuh/tag), spritesheet (PNG+JSON), PNG terpisah per layer (`format='layers'`), **paket engine lengkap 1-call (`format='pack'`: master sheet + JSON + semua strip PNG & GIF per tag)**; **import gambar eksternal atau salin layer antar `.aseprite`** |
+| **Script Kustom** | `run_lua` | Jalankan script Lua Aseprite kustom secara aman dalam snapshot staged atau `app.transaction` di mode Live (tersedia helper `ops.fillPoly`, `ops.drawCapsule`, `ops.silhouetteMask`, `ops.outlineMask`, serta `timeoutMs`) |
 
 ### Target Khusus di Mode Live (parameter `file`)
 Saat Live Bridge tersambung, semua tool menerima:
@@ -160,7 +160,13 @@ npm run test:live
 # Pengujian E2E Stage 3 (Efek, dithering, ramp, teks, tweening, analisis, slices, tilemaps, import)
 npm run test:stage3
 
-# Jalankan semua suite pengujian
+# Pengujian E2E Stage 4 (Gerak organik, hit_flash, silhouette_aura, preview tag/auto, batch export pack)
+npm run test:stage4
+
+# Pasang skill animasi pixel-art bawaan ke global (~/.gemini/config/skills/)
+npm run install:skill
+
+# Jalankan semua 4 suite pengujian
 npm run test:all
 ```
 

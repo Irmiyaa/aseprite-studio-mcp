@@ -144,7 +144,7 @@ export class LiveBackend implements AsepriteBackend {
   async mutate(
     filePath: string,
     ops: Op[],
-    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions },
+    opts: { label: string; autoCommit?: boolean; preview?: boolean | PreviewOptions; timeoutMs?: number },
   ): Promise<ExecResult> {
     if (ops.length === 0) throw new Error("At least one operation is required.");
     const { target, absPath, isSentinel } = resolveLiveTarget(filePath);
@@ -179,14 +179,18 @@ export class LiveBackend implements AsepriteBackend {
     const previewPng = opts.preview ? await createTempFile("png") : null;
     const t0 = Date.now();
     try {
-      const rpc = await this.bridge.call<LiveExecRpcResult>("exec", {
-        file: target,
-        ops,
-        label: opts.label,
-        save: effectiveSave,
-        savePath: effectiveSavePath,
-        preview: previewPng ? previewOpArgs(previewPng, opts.preview) : undefined,
-      });
+      const rpc = await this.bridge.call<LiveExecRpcResult>(
+        "exec",
+        {
+          file: target,
+          ops,
+          label: opts.label,
+          save: effectiveSave,
+          savePath: effectiveSavePath,
+          preview: previewPng ? previewOpArgs(previewPng, opts.preview) : undefined,
+        },
+        opts.timeoutMs,
+      );
 
       let preview: RenderedPreview | undefined;
       if (previewPng && rpc.preview) {
@@ -215,16 +219,20 @@ export class LiveBackend implements AsepriteBackend {
     }
   }
 
-  async read(filePath: string, ops: Op[], _source: ReadSource = "live"): Promise<ExecResult> {
+  async read(filePath: string, ops: Op[], _source: ReadSource = "live", opts?: { timeoutMs?: number }): Promise<ExecResult> {
     if (ops.length === 0) throw new Error("At least one operation is required.");
     const { target, absPath } = resolveLiveTarget(filePath);
     const t0 = Date.now();
 
-    const rpc = await this.bridge.call<LiveExecRpcResult>("exec", {
-      file: target,
-      ops,
-      readOnly: true,
-    });
+    const rpc = await this.bridge.call<LiveExecRpcResult>(
+      "exec",
+      {
+        file: target,
+        ops,
+        readOnly: true,
+      },
+      opts?.timeoutMs,
+    );
 
     const resolvedFile = rpc.filename || absPath || target;
     return {
